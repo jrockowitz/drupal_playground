@@ -58,3 +58,19 @@ ddev recipe-apply ../recipes/<recipe>
 
 - `web/modules/custom` modules that are under development via the main repo.
 - `web/modules/sandbox` modules checked out from https://git.drupalcode.org/
+
+## Agent skills
+
+### Issue tracker
+
+Drupal.org tracks module contributions; `.scratch/` tracks playground-only work.
+See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Use default triage roles only for `.scratch/` issues. Drupal.org uses its native
+issue status and GitLab workflow. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Use a single-context layout. See `docs/agents/domain.md`.
