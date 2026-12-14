@@ -10,7 +10,7 @@
             "drupal/inline_entity_form": [
                 {
                     "description": "Issue #3271293: Changes are lost when collapsing a paragraphs subform including an inline_entity_form",
-                    "url": "patches/drupal/inline_entity_form-3271293-3.0.0-reroll.patch"
+                    "url": "patches/drupal/inline_entity_form-3271293-3.1.0-reroll.patch"
                 }
             ]
         }
