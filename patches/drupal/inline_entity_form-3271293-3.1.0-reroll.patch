@@ -105,10 +105,11 @@ diff --git a/src/Plugin/Field/FieldWidget/InlineEntityFormSimple.php b/src/Plugi
 index ee146dd..920ea67 100644
 --- a/src/Plugin/Field/FieldWidget/InlineEntityFormSimple.php
 +++ b/src/Plugin/Field/FieldWidget/InlineEntityFormSimple.php
-@@ -10,6 +10,7 @@ use Drupal\Core\Field\Plugin\Field\FieldType\EntityReferenceItem;
+@@ -10,7 +10,8 @@ use Drupal\Core\Field\Plugin\Field\FieldType\EntityReferenceItem;
  use Drupal\Core\Field\WidgetBase;
  use Drupal\Core\Form\FormStateInterface;
  use Drupal\Core\Render\Element;
+ use Drupal\Core\StringTranslation\TranslatableMarkup;
 +use Drupal\inline_entity_form\Element\InlineEntityForm;
  use Drupal\inline_entity_form\TranslationHelper;
  use Drupal\rat\v1\RenderArray;

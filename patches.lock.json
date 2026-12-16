@@ -1,6 +1,29 @@
 {
-    "_hash": "17535bd6052f3dcebcb4bda76102a229a3cf0b941fd08ce922a2a1a0a2158ca6",
+    "_hash": "221f8031986e47a0179bd0ed8bc7bbb9e54696d4d38ace468ffbb180a11d29db",
     "patches": {
+        "drupal/core": [
+            {
+                "package": "drupal/core",
+                "description": "Issue #3345064: Media library field_widget_id is not unique enough",
+                "url": "https://www.drupal.org/files/issues/2023-02-28/3345064.patch",
+                "sha256": "9b2749b9478d994cda95e3095e7ad86ea5469be8e28be4e6ae06050d7c04dd87",
+                "depth": 2,
+                "extra": {
+                    "provenance": "root"
+                }
+            },
+            {
+                "package": "drupal/core",
+                "description": "Page scrolls away on modifying fields in text formats and editor form.",
+                "url": "https://git.drupalcode.org/project/drupal/-/merge_requests/11425.diff",
+                "sha256": "a24b4c0d7ae7f53906e2555474c57b81bf44dd9843b3a873d86fea89356314d7",
+                "depth": 2,
+                "extra": {
+                    "issue-tracker-url": "https://www.drupal.org/project/drupal/issues/3511776",
+                    "provenance": "dependency:drupal/core"
+                }
+            }
+        ],
         "drupal/address": [
             {
                 "package": "drupal/address",
@@ -22,29 +45,6 @@
                 "depth": 1,
                 "extra": {
                     "provenance": "root"
-                }
-            }
-        ],
-        "drupal/core": [
-            {
-                "package": "drupal/core",
-                "description": "Issue #3345064: Media library field_widget_id is not unique enough",
-                "url": "https://www.drupal.org/files/issues/2023-02-28/3345064.patch",
-                "sha256": "9b2749b9478d994cda95e3095e7ad86ea5469be8e28be4e6ae06050d7c04dd87",
-                "depth": 2,
-                "extra": {
-                    "provenance": "root"
-                }
-            },
-            {
-                "package": "drupal/core",
-                "description": "Page scrolls away on modifying fields in text formats and editor form.",
-                "url": "https://git.drupalcode.org/project/drupal/-/merge_requests/11425.diff",
-                "sha256": "a24b4c0d7ae7f53906e2555474c57b81bf44dd9843b3a873d86fea89356314d7",
-                "depth": 2,
-                "extra": {
-                    "issue-tracker-url": "https://www.drupal.org/project/drupal/issues/3511776",
-                    "provenance": "dependency:drupal/core"
                 }
             }
         ],
@@ -112,8 +112,8 @@
             {
                 "package": "drupal/inline_entity_form",
                 "description": "Issue #3271293: Changes are lost when collapsing a paragraphs subform including an inline_entity_form",
-                "url": "patches/drupal/inline_entity_form-3271293-3.0.0-reroll.patch",
-                "sha256": "0395a3488071793907c07c19ce46072f6154a0c309140a2bc377c44b71691c20",
+                "url": "patches/drupal/inline_entity_form-3271293-3.1.0-reroll.patch",
+                "sha256": "b848e95f48c75eceaad3ce9a38204c25ac646fab8557ab8a90691c339e00f49b",
                 "depth": 1,
                 "extra": {
                     "provenance": "root"
@@ -125,7 +125,7 @@
                 "package": "drupal/environment_indicator",
                 "description": "Support for core navigation module",
                 "url": "https://git.drupalcode.org/project/environment_indicator/-/merge_requests/148.diff",
-                "sha256": "8c63a21a1be6849a0af75ef071df3ef79f51a1867459f04934f6d6c2bd1bdab5",
+                "sha256": "c078a0a9ac595680e39c1ce958cee62aa7b9a63b33bd7832dced22899c1cae4f",
                 "depth": 1,
                 "extra": {
                     "issue-tracker-url": "https://www.drupal.org/project/environment_indicator/issues/3457688",
@@ -151,7 +151,7 @@
                 "package": "drupal/coffee",
                 "description": "Add Navigation TopBar integration for Gin toolbar",
                 "url": "https://git.drupalcode.org/project/coffee/-/merge_requests/27.diff",
-                "sha256": "e6f9cdc4938ba4c5a830d51a02070b9a50b7fe635434d7b85c28b2cdb64ddbb0",
+                "sha256": "c9332474de306c8cf150491383b9ea5103b8c4d99b9eced1cd03f50318478ff0",
                 "depth": 1,
                 "extra": {
                     "issue-tracker-url": "https://www.drupal.org/project/coffee/issues/3535874",
