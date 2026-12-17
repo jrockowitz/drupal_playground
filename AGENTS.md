@@ -54,6 +54,18 @@ ddev install [preset...]
 ddev recipe-apply ../recipes/<recipe>
 ```
 
+# Drupal
+
+- Assertion blocks should have comments that typically begin with `// Check that ...`.
+  - Look at existing tests in the module for the expected style.
+- For BrowserTest (aka functional)
+  - Try to use one test method with assertion blocks to improve the test performance.
+
+# Webform
+
+- For new issues, switch to the appropriate development branch (e.g., 6.3.x).
+- For existing issues with a fork/branch, switch to that branch and rebase it.
+
 # Architecture
 
 - `web/modules/custom` modules that are under development via the main repo.
