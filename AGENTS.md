@@ -54,7 +54,35 @@ ddev install [preset...]
 ddev recipe-apply ../recipes/<recipe>
 ```
 
+# Drupal
+
+- Assertion blocks should have comments that typically begin with `// Check that ...`.
+  - Look at existing tests in the module for the expected style.
+- For BrowserTest (aka functional)
+  - Try to use one test method with assertion blocks to improve the test performance.
+
+# Webform
+
+- For new issues, switch to the appropriate development branch (e.g., 6.3.x).
+- For existing issues with a fork/branch, switch to that branch and rebase it.
+
 # Architecture
 
 - `web/modules/custom` modules that are under development via the main repo.
 - `web/modules/sandbox` modules checked out from https://git.drupalcode.org/
+
+## Agent skills
+
+### Issue tracker
+
+Drupal.org tracks module contributions; `.scratch/` tracks playground-only work.
+See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Use default triage roles only for `.scratch/` issues. Drupal.org uses its native
+issue status and GitLab workflow. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Use a single-context layout. See `docs/agents/domain.md`.

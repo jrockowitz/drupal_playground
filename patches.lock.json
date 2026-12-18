@@ -1,6 +1,29 @@
 {
-    "_hash": "fd25faf70542e7d34923995fa807a2bdbd51a2a9681ca1e8b1ace5954bb74c18",
+    "_hash": "221f8031986e47a0179bd0ed8bc7bbb9e54696d4d38ace468ffbb180a11d29db",
     "patches": {
+        "drupal/core": [
+            {
+                "package": "drupal/core",
+                "description": "Issue #3345064: Media library field_widget_id is not unique enough",
+                "url": "https://www.drupal.org/files/issues/2023-02-28/3345064.patch",
+                "sha256": "9b2749b9478d994cda95e3095e7ad86ea5469be8e28be4e6ae06050d7c04dd87",
+                "depth": 2,
+                "extra": {
+                    "provenance": "root"
+                }
+            },
+            {
+                "package": "drupal/core",
+                "description": "Page scrolls away on modifying fields in text formats and editor form.",
+                "url": "https://git.drupalcode.org/project/drupal/-/merge_requests/11425.diff",
+                "sha256": "a24b4c0d7ae7f53906e2555474c57b81bf44dd9843b3a873d86fea89356314d7",
+                "depth": 2,
+                "extra": {
+                    "issue-tracker-url": "https://www.drupal.org/project/drupal/issues/3511776",
+                    "provenance": "dependency:drupal/core"
+                }
+            }
+        ],
         "drupal/address": [
             {
                 "package": "drupal/address",
@@ -22,29 +45,6 @@
                 "depth": 1,
                 "extra": {
                     "provenance": "root"
-                }
-            }
-        ],
-        "drupal/core": [
-            {
-                "package": "drupal/core",
-                "description": "Issue #3345064: Media library field_widget_id is not unique enough",
-                "url": "https://www.drupal.org/files/issues/2023-02-28/3345064.patch",
-                "sha256": "9b2749b9478d994cda95e3095e7ad86ea5469be8e28be4e6ae06050d7c04dd87",
-                "depth": 2,
-                "extra": {
-                    "provenance": "root"
-                }
-            },
-            {
-                "package": "drupal/core",
-                "description": "Page scrolls away on modifying fields in text formats and editor form.",
-                "url": "https://git.drupalcode.org/project/drupal/-/merge_requests/11425.diff",
-                "sha256": "a24b4c0d7ae7f53906e2555474c57b81bf44dd9843b3a873d86fea89356314d7",
-                "depth": 2,
-                "extra": {
-                    "issue-tracker-url": "https://www.drupal.org/project/drupal/issues/3511776",
-                    "provenance": "dependency:drupal/core"
                 }
             }
         ],
@@ -72,24 +72,24 @@
                 }
             }
         ],
-        "drupal/type_tray": [
-            {
-                "package": "drupal/type_tray",
-                "description": "Issue #3417679: Add type tray icon to node edit and related tasks",
-                "url": "patches/type-tray-title.patch",
-                "sha256": "d3ed1357ac37720c4e50d155ef399b7ac814dcbf9bcbf8c0177f22d61d882078",
-                "depth": 1,
-                "extra": {
-                    "provenance": "root"
-                }
-            }
-        ],
         "drupal/config_rewrite": [
             {
                 "package": "drupal/config_rewrite",
                 "description": "Issue #3528767: Tried to rewrite config by module without initial config",
                 "url": "https://www.drupal.org/files/issues/2025-06-24/config_rewrite-issue-3528767-comment-2.patch",
                 "sha256": "cff05269fd67c99674ff4100aa100f95c5553dc9be0126e39b1da275c357fb70",
+                "depth": 1,
+                "extra": {
+                    "provenance": "root"
+                }
+            }
+        ],
+        "drupal/type_tray": [
+            {
+                "package": "drupal/type_tray",
+                "description": "Issue #3417679: Add type tray icons to node administration titles (MR !22, rerolled for 1.3.2)",
+                "url": "patches/drupal/type_tray-3417679-1.3.2.patch",
+                "sha256": "d3927d4fbf015d44aa6f8c3df4ebf27a7c0d7089936c02619910f95a0f718af6",
                 "depth": 1,
                 "extra": {
                     "provenance": "root"
@@ -112,8 +112,8 @@
             {
                 "package": "drupal/inline_entity_form",
                 "description": "Issue #3271293: Changes are lost when collapsing a paragraphs subform including an inline_entity_form",
-                "url": "patches/drupal/inline_entity_form-3271293-3.0.0-reroll.patch",
-                "sha256": "0395a3488071793907c07c19ce46072f6154a0c309140a2bc377c44b71691c20",
+                "url": "patches/drupal/inline_entity_form-3271293-3.1.0-reroll.patch",
+                "sha256": "b848e95f48c75eceaad3ce9a38204c25ac646fab8557ab8a90691c339e00f49b",
                 "depth": 1,
                 "extra": {
                     "provenance": "root"
@@ -125,7 +125,7 @@
                 "package": "drupal/environment_indicator",
                 "description": "Support for core navigation module",
                 "url": "https://git.drupalcode.org/project/environment_indicator/-/merge_requests/148.diff",
-                "sha256": "8c63a21a1be6849a0af75ef071df3ef79f51a1867459f04934f6d6c2bd1bdab5",
+                "sha256": "c078a0a9ac595680e39c1ce958cee62aa7b9a63b33bd7832dced22899c1cae4f",
                 "depth": 1,
                 "extra": {
                     "issue-tracker-url": "https://www.drupal.org/project/environment_indicator/issues/3457688",

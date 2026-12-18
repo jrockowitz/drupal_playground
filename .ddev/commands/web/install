@@ -212,9 +212,6 @@ if [ "$DRUPAL_MAJOR_VERSION" -le 10 ]; then
 else
   # Apply Default Admin as the admin theme for Drupal 11 installs.
   /mnt/ddev_config/commands/web/recipe-apply ../recipes/drupal_playground_admin_default
-
-  # Uninstall Claro after Default Admin is installed and selected.
-  drush theme:uninstall -y claro
 fi
 
 /mnt/ddev_config/commands/web/recipe-apply ../recipes/drupal_playground_devel
