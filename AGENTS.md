@@ -65,6 +65,7 @@ ddev recipe-apply ../recipes/<recipe>
 
 - For new issues, switch to the appropriate development branch (e.g., 6.3.x).
 - For existing issues with a fork/branch, switch to that branch and rebase it.
+- When pushing code to git.drupalcode.org you do not need to wait for the pipeline to complete.
 
 # Architecture
 
