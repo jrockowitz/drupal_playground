@@ -1,0 +1,17 @@
+#ddev-generated
+# Project-scoped named volume for ddev-module-developer: cached upstream
+# Drupal GitLab Templates files now, and Drupal GitLab CI variant builds later.
+# It lives in Docker rather than in .ddev/ so nothing is synced to the host
+# (no Mutagen traffic) and it survives `ddev restart`.
+#
+# The volume is named after the project (DDEV_SITENAME), so each project gets
+# its own. `ddev delete` removes it; so does `ddev add-on remove
+# module-developer` when the project is stopped.
+services:
+  web:
+    volumes:
+      - module-developer:/var/lib/module-developer
+
+volumes:
+  module-developer:
+    name: "${DDEV_SITENAME}-module-developer"

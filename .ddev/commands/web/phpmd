@@ -2,8 +2,8 @@
 #ddev-generated
 
 ## Description: Run PHP Mess Detector
-## Usage: phpmd <path> <format> [ruleset]
-## Example: "ddev phpmd web/modules/custom/mymodule text"
+## Usage: phpmd [path] [format] [ruleset]
+## Example: "ddev phpmd" (from a module directory), "ddev phpmd web/modules/custom/mymodule json"
 ## ExecRaw: true
 ## HostWorkingDir: true
 
@@ -18,20 +18,66 @@ fi
 # shellcheck source=../../module-developer/lib/init.sh
 source /mnt/ddev_config/module-developer/lib/init.sh
 
-if [ $# -eq 0 ]; then
-  echo "Usage: ddev phpmd <path> <format> [ruleset]"
-  echo ""
-  echo "  path     File or directory to analyse"
-  echo "  format   Output format: text, xml, html, json, github, sarif"
-  echo "  ruleset  Path to ruleset XML (default: bundled Drupal ruleset)"
-  echo ""
-  echo "Example: ddev phpmd web/modules/custom/mymodule text"
-  exit 1
-fi
+PHPMD_FORMATS="ansi baseline checkstyle github gitlab html json sarif text xml"
 
-# If caller supplies a path and format but no ruleset, inject the default.
-if [ $# -eq 2 ]; then
-  exec "${PHPMD}" "$1" "$2" "${DEFAULT_RULESET}"
-fi
+usage() {
+  echo "Usage: ddev phpmd [path] [format] [ruleset]"
+  echo ""
+  echo "  path     File or directory to analyse (default: the current directory,"
+  echo "           when it is inside a module)"
+  echo "  format   Output format (default: text): ${PHPMD_FORMATS// /, }"
+  echo "  ruleset  Ruleset XML file or comma-separated rulesets"
+  echo "           (default: the bundled Drupal ruleset)"
+  echo ""
+  echo "Examples:"
+  echo "  cd web/modules/custom/mymodule && ddev phpmd"
+  echo "  ddev phpmd web/modules/custom/mymodule json"
+}
+
+_is_format() {
+  case " ${PHPMD_FORMATS} " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
+
+# The path defaults to the current directory, as the other commands' do, but
+# only inside a module: from the project root, `.` would take in core and
+# vendor/.
+_default_path() {
+  if ddev_module_developer_module_root . >/dev/null; then
+    return 0
+  fi
+  echo "ddev phpmd: no path given, and the current directory isn't inside a module." >&2
+  echo "" >&2
+  usage >&2
+  exit 1
+}
+
+case "$#" in
+  0)
+    # `ddev phpmd`: the current directory, as text, with the bundled ruleset.
+    _default_path
+    set -- . text "${DEFAULT_RULESET}"
+    ;;
+  1)
+    if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+      usage
+      exit 0
+    elif [ -e "$1" ]; then
+      # `ddev phpmd <path>`
+      set -- "$1" text "${DEFAULT_RULESET}"
+    elif _is_format "$1"; then
+      # `ddev phpmd <format>`: the current directory.
+      _default_path
+      set -- . "$1" "${DEFAULT_RULESET}"
+    fi
+    # Anything else (a glob, `-` for stdin) goes to phpmd as given.
+    ;;
+  2)
+    # `ddev phpmd <path> <format>`: add the bundled ruleset.
+    set -- "$1" "$2" "${DEFAULT_RULESET}"
+    ;;
+esac
 
 exec "${PHPMD}" "$@"

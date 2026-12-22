@@ -2,7 +2,7 @@
 #ddev-generated
 
 ## Description: Auto-fix code style violations (phpcbf, eslint --fix, stylelint --fix)
-## Usage: checks-fixes [path]
+## Usage: checks-fixes [--env-warnings|--no-env-warnings] [path]
 ## Example: "ddev checks-fixes" or "ddev checks-fixes web/modules/custom/mymodule"
 ## ExecRaw: true
 ## HostWorkingDir: true
@@ -10,6 +10,9 @@
 
 # Directory containing the individual tool command scripts.
 COMMANDS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The fixers this runs don't print their own environment lines; this prints
+# them once, before the summary.
+export DDEV_MODULE_DEVELOPER_ENV_QUIET=1
 
 # Normalize absolute host-path arguments before parsing, so an absolute host path
 # given as TARGET becomes a container path here. This matters because TARGET is
@@ -24,8 +27,11 @@ source /mnt/ddev_config/module-developer/lib/init.sh
 # ---------------------------------------------------------------------------
 
 TARGET="."
+ENV_WARNINGS_FLAG=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --env-warnings)    ENV_WARNINGS_FLAG=1 ;;
+    --no-env-warnings) ENV_WARNINGS_FLAG=0 ;;
     --*) ;; # Ignore unrecognised flags.
     *)   TARGET="$1" ;;
   esac
@@ -62,6 +68,32 @@ printf "Running auto-fixers on: %s\n" "${TARGET}"
 run_fix "PHP Code Beautifier and Fixer" phpcbf    "${TARGET}"
 run_fix "ESLint"                        eslint    --fix "${TARGET}"
 run_fix "Stylelint"                     stylelint --fix "${TARGET}/**/*.css"
+
+# ---------------------------------------------------------------------------
+# Environment warnings: where the local PHP, Drupal core and PHP_CodeSniffer
+# and Coder differ from CI's, which changes what the fixers rewrite (phpcbf
+# follows Coder's sniffs; ESLint and Stylelint use core's configs and
+# node_modules). As `checks` prints them; they never change the exit code.
+# --env-warnings / --no-env-warnings, else MODULE_DEVELOPER_ENV_WARNINGS.
+# ---------------------------------------------------------------------------
+
+if [ -n "${ENV_WARNINGS_FLAG}" ]; then
+  ENV_WARNINGS="${ENV_WARNINGS_FLAG}"
+elif [ "${MODULE_DEVELOPER_ENV_WARNINGS:-1}" = "0" ]; then
+  ENV_WARNINGS=0
+else
+  ENV_WARNINGS=1
+fi
+if [ "${ENV_WARNINGS}" = "1" ]; then
+  mapfile -t env_lines < <(ddev_module_developer_env_lines "php core phpcs" "${TARGET}")
+  if [ "${#env_lines[@]}" -gt 0 ]; then
+    printf "\n── %s ─────────────────────────────────────────────\n" "Environment vs CI"
+    printf '%s\n' "${env_lines[@]}"
+    case "${env_lines[*]}" in
+      *⚠*) printf "  Local results may differ from CI. --no-env-warnings hides this.\n" ;;
+    esac
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 # Summary

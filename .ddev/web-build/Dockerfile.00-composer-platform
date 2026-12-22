@@ -1,0 +1,4 @@
+# Resolve Module Developer's global Composer tools for PHP 8.3.
+# Run before Dockerfile.module-developer, independently of the site's PHP version.
+USER root
+RUN COMPOSER_HOME=/usr/local/composer composer global config platform.php 8.3.0

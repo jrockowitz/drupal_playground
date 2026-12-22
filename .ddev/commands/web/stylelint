@@ -21,13 +21,15 @@ fi
 # shellcheck source=../../module-developer/lib/init.sh
 source /mnt/ddev_config/module-developer/lib/init.sh
 
-# Parse _STYLELINT_EXTRA from .gitlab-ci.yml if present.
-if [ -f ".gitlab-ci.yml" ]; then
-  value=$(grep -m1 "^\s*_STYLELINT_EXTRA:" ".gitlab-ci.yml" | sed -E "s/^\s*_STYLELINT_EXTRA:\s*//" | tr -d "'\"")
-  if [ -n "${value}" ]; then
-    export _STYLELINT_EXTRA="${value}"
-  fi
-fi
+# _STYLELINT_EXTRA as CI's stylelint job sees it, from the active
+# .gitlab-ci.yml: the first one found walking up from the pattern argument
+# (from its leading existing directory, e.g. web/modules/custom/foo for
+# web/modules/custom/foo/**/*.css), or the current directory. The job's
+# variables:, then the top level, else the environment, else upstream's
+# default.
+CI_YML="$(ddev_module_developer_find_ci_yml_for_args "$@")"
+ddev_module_developer_ci_versions_ensure "${CI_YML}"
+_STYLELINT_EXTRA="$(ddev_module_developer_ci_job_env_var "${CI_YML}" stylelint _STYLELINT_EXTRA)"
 
 # Config detection: match CI behaviour — if a local stylelint config exists in the
 # current directory, pass no --config flag; otherwise use core's config, falling back
@@ -52,7 +54,7 @@ if [ "${FOUND_LOCAL_CONFIG}" = "false" ]; then
     if [ -f "${CORE_STYLELINTRC}" ] && [ ! -d "${CORE_NODE_MODULES}" ]; then
       echo "Note: web/core/node_modules is not installed; using bundled stylelint config." >&2
       echo "      CI uses the prettier version pinned in web/core/yarn.lock, which may" >&2
-      echo "      format CSS differently. Run 'yarn install' in web/core for parity." >&2
+      echo "      format CSS differently. Run 'ddev core-js-install' for parity." >&2
     fi
     # Bundled fallback: stylelint resolves plugins from the config file's
     # directory, so a plain --config path won't find globally installed packages.
@@ -117,6 +119,11 @@ if [ "${#PATTERNS[@]}" -eq 0 ]; then
   PATTERNS=('./**/*.css')
 fi
 
+# Drupal core (whose config and node_modules Stylelint uses) against CI's
+# after a run from a terminal (see "Environment warnings after a standalone
+# run" in init.sh).
+ddev_module_developer_env_for "core" "${PATTERNS[@]}"
+
 # Only pass --ignore-path when the file exists. stylelint v16+ treats a missing
 # --ignore-path target as a fatal error (exit 2) rather than silently ignoring it.
 IGNORE_PATH_ARGS=()
@@ -126,4 +133,4 @@ fi
 
 # shellcheck disable=SC2086
 "${STYLELINT}" --allow-empty-input "${IGNORE_PATH_ARGS[@]}" ${STYLELINT_CONFIG} "${FLAGS[@]}" "${PATTERNS[@]}" --formatter verbose --color ${_STYLELINT_EXTRA}
-exit $?
+ddev_module_developer_exit $?

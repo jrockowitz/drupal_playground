@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#ddev-generated
+
+## Description: Run 'yarn install' in web/core so eslint and stylelint match CI exactly
+## Usage: core-js-install [yarn-flags]
+## Example: "ddev core-js-install"
+## ExecRaw: true
+## HostWorkingDir: true
+
+WEB_ROOT="${DDEV_DOCROOT:-web}"
+CORE_DIR="${DDEV_APPROOT}/${WEB_ROOT}/core"
+
+# shellcheck source=../../module-developer/lib/init.sh
+source /mnt/ddev_config/module-developer/lib/init.sh
+
+if [ ! -f "${CORE_DIR}/package.json" ]; then
+  echo "${CORE_DIR}/package.json not found."
+  echo "Make sure Drupal is installed and ${WEB_ROOT}/core exists."
+  exit 1
+fi
+
+cd "${CORE_DIR}" || exit 1
+
+# Core's package.json names its Yarn version in "packageManager", and Yarn 1
+# (the image's) refuses to run there unless Corepack is enabled. CI runs
+# `corepack enable` first. `corepack yarn` runs the same Yarn without
+# changing the container's `yarn` for other projects, and without asking
+# before it downloads that version.
+if command -v corepack >/dev/null 2>&1; then
+  export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+  exec corepack yarn install "$@"
+fi
+
+if ! command -v yarn >/dev/null 2>&1; then
+  echo "Neither corepack nor yarn is installed in the web container. Run 'ddev restart' to build the updated web container."
+  exit 1
+fi
+exec yarn install "$@"

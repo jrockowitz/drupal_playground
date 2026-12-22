@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #ddev-generated
 
-## Description: Run CSpell spell-checking (Drupal standards)
+## Description: Run CSpell spell-checking (Drupal standards). Pass --accept-words to add found words to the project dictionary.
 ## Usage: cspell [flags] [pattern]
-## Example: "ddev cspell"
+## Example: "ddev cspell" or "ddev cspell --accept-words"
 ## ExecRaw: true
 ## HostWorkingDir: true
 
@@ -22,48 +22,227 @@ fi
 # shellcheck source=../../module-developer/lib/init.sh
 source /mnt/ddev_config/module-developer/lib/init.sh
 
-# Download prepare-cspell.php from the GitLab Templates repository, exactly
-# as the CI job does.
+# --accept-words is handled by this script, not by the cspell binary. It does
+# not fix any spelling — it only suppresses future failures by adding every
+# currently-unrecognised word to the project dictionary. Strip it out of "$@"
+# before it reaches cspell itself.
+ACCEPT_WORDS_MODE=0
+ARGS=()
+for arg in "$@"; do
+  if [ "${arg}" = "--accept-words" ]; then
+    ACCEPT_WORDS_MODE=1
+  else
+    ARGS+=("${arg}")
+  fi
+done
+set -- "${ARGS[@]}"
+unset ARGS arg
+
+# Skip files ignored by the module's own .gitignore, for parity with CI.
+#
+# In Drupal GitLab CI the module is a fresh git clone, so gitignored files
+# (build output, node_modules, local notes, ...) never exist there and cspell
+# never sees them. Locally they do exist. cspell's --gitignore flag skips them;
+# --gitignore-root stops cspell from reading any .gitignore above that root.
+#
+# The trap: a Composer-installed module under web/modules/contrib/ usually has
+# no .git of its own, and the *site's* .gitignore ignores that whole directory.
+# Applying the site's .gitignore there would skip every file and report a clean
+# pass. So gitignore handling is turned on only when ALL of these hold:
+#
+#   1. Every path being scanned resolves (git rev-parse --show-toplevel) to the
+#      SAME git root R. The paths resolved are: each existing positional
+#      argument (a file via its directory), plus the current directory when
+#      there are no positional arguments (cspell then scans ".") or when a
+#      positional argument does not exist on disk (a glob, which cspell expands
+#      relative to the current directory). This covers a bare `ddev cspell`
+#      from the module directory, `ddev checks` calling `cspell "${TARGET}"`
+#      from anywhere, and a single file such as README.md.
+#   2. R is ${DDEV_APPROOT} or below it, so a repo enclosing the whole project
+#      is never used.
+#   3. None of those paths is itself ignored by R (git check-ignore, which also
+#      reports paths under an ignored ancestor directory). This rejects the
+#      site-repo case where the module sits under a directory the site ignores,
+#      and an explicitly named file that is gitignored (the user asked for it).
+#
+# If git is missing, any path is outside a repo, the roots differ, or git fails
+# for any reason (e.g. "dubious ownership" on the bind mount), handling stays
+# off and behaviour is exactly as before. When it is on, a run that checks zero
+# files prints a warning and fails instead of looking like a clean pass.
+#
+# Known limitation: a tracked file that also matches a .gitignore pattern is
+# present in a CI clone but skipped here. cspell cannot re-include it, so the
+# command warns and lists such files (see TRACKED_IGNORED below).
+GITIGNORE_ON=0
+GITIGNORE_ARGS=()
+gitignore_guard() {
+  command -v git >/dev/null 2>&1 || return 1
+
+  local paths=() scope=() arg path dir abs top root="" approot rc
+  for arg in "$@"; do
+    case "${arg}" in
+      -*) continue ;;
+    esac
+    if [ -e "${arg}" ]; then
+      paths+=("${arg}")
+    else
+      paths+=(".")
+    fi
+  done
+  [ "${#paths[@]}" -eq 0 ] && paths=(".")
+
+  approot=$(cd "${DDEV_APPROOT}" 2>/dev/null && pwd -P) || return 1
+
+  for path in "${paths[@]}"; do
+    dir="${path}"
+    [ -d "${dir}" ] || dir=$(dirname "${path}")
+    top=$(git -C "${dir}" rev-parse --show-toplevel 2>/dev/null) || return 1
+    [ -n "${top}" ] || return 1
+    if [ -z "${root}" ]; then
+      root="${top}"
+    elif [ "${top}" != "${root}" ]; then
+      return 1
+    fi
+    # check-ignore exits 0 = ignored, 1 = not ignored, anything else = error.
+    # Only an explicit "not ignored" keeps the guard satisfied.
+    if [ -d "${path}" ]; then
+      abs=$(cd "${path}" && pwd -P) || return 1
+    else
+      abs="$(cd "${dir}" && pwd -P)/$(basename "${path}")" || return 1
+    fi
+    git -C "${root}" check-ignore -q -- "${abs}" 2>/dev/null
+    rc=$?
+    [ "${rc}" -eq 1 ] || return 1
+    scope+=("${abs}")
+  done
+
+  case "${root}/" in
+    "${approot}/"*) ;;
+    *) return 1 ;;
+  esac
+
+  GITIGNORE_ARGS=(--gitignore --gitignore-root "${root}")
+  GITIGNORE_SCOPE=("${scope[@]}")
+  return 0
+}
+GITIGNORE_SCOPE=()
+if gitignore_guard "$@"; then
+  GITIGNORE_ON=1
+fi
+
+# cspell's --gitignore matches patterns only; it does not know which files are
+# committed. A committed file that also matches a .gitignore pattern (force-
+# added, or committed before the rule existed) is present in a CI clone and
+# spell-checked there, but skipped here. cspell cannot re-include a file it
+# excluded, so list any such files under the scanned paths and warn, rather
+# than leave the gap invisible.
+if [ "${GITIGNORE_ON}" -eq 1 ]; then
+  TRACKED_IGNORED=$(git -C "${GITIGNORE_ARGS[2]}" ls-files --cached --ignored --exclude-standard -- "${GITIGNORE_SCOPE[@]}" 2>/dev/null)
+  if [ -n "${TRACKED_IGNORED}" ]; then
+    TRACKED_IGNORED_COUNT=$(printf '%s\n' "${TRACKED_IGNORED}" | grep -c '')
+    {
+      printf 'WARNING: %d committed file(s) match a .gitignore pattern and will NOT be spell-checked here,\n' "${TRACKED_IGNORED_COUNT}"
+      printf 'although CI checks them (paths relative to %s):\n' "${GITIGNORE_ARGS[2]}"
+      printf '%s\n' "${TRACKED_IGNORED}" | head -n 20 | sed 's/^/  /'
+      if [ "${TRACKED_IGNORED_COUNT}" -gt 20 ]; then
+        printf '  ... and %d more\n' "$((TRACKED_IGNORED_COUNT - 20))"
+      fi
+      printf 'To check them locally, remove the matching .gitignore pattern or add a "!" negation for them.\n\n'
+    } >&2
+  fi
+  unset TRACKED_IGNORED TRACKED_IGNORED_COUNT
+fi
+
+# prepare-cspell.php comes from the GitLab Templates, as in CI's job (see
+# below); it is copied here because the cleanup removes this file.
 PREPARE_SCRIPT=$(mktemp /tmp/prepare-cspell-XXXXXX.php)
 CONFIG_BACKUP=""
+DICT_TMP=""
+CSPELL_STDERR=""
+if [ "${GITIGNORE_ON}" -eq 1 ]; then
+  CSPELL_STDERR=$(mktemp /tmp/cspell-stderr-XXXXXX.txt)
+fi
 
 cleanup() {
   rm -f "${PREPARE_SCRIPT}"
   [ -n "${CONFIG_BACKUP}" ] && rm -f "${CONFIG_BACKUP}"
+  [ -n "${DICT_TMP}" ] && rm -f "${DICT_TMP}"
+  [ -n "${CSPELL_STDERR}" ] && rm -f "${CSPELL_STDERR}"
 }
 trap cleanup EXIT
 
-curl -fsSL -o "${PREPARE_SCRIPT}" \
-  https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/scripts/prepare-cspell.php
+# Run cspell, adding the gitignore flags when the guard above allowed them.
+# With gitignore handling on, capture stderr (where cspell 8 prints its
+# "CSpell: Files checked: N, ..." summary), replay it, and warn when zero
+# files were checked. cspell 8 exits 1 for zero files by default
+# (mustFindFiles), which is indistinguishable from "issues found" by exit code
+# alone, and exits 0 if mustFindFiles is disabled — so never let it pass.
+run_cspell() {
+  if [ "${GITIGNORE_ON}" -ne 1 ]; then
+    "${CSPELL}" "$@"
+    return
+  fi
+
+  local rc
+  "${CSPELL}" "${GITIGNORE_ARGS[@]}" "$@" 2>"${CSPELL_STDERR}"
+  rc=$?
+  cat "${CSPELL_STDERR}" >&2
+  if grep -qE 'Files checked: 0([^0-9]|$)' "${CSPELL_STDERR}"; then
+    printf '\nWARNING: cspell checked 0 files with .gitignore handling enabled (--gitignore-root %s).\n' "${GITIGNORE_ARGS[2]}" >&2
+    printf 'Every file matched was skipped as gitignored. This is NOT a clean pass.\n' >&2
+    [ "${rc}" -eq 0 ] && rc=1
+  fi
+  return "${rc}"
+}
+
+# The active .gitlab-ci.yml: the first one found walking up from the path
+# argument, or the current directory. Loading it resolves the templates ref.
+CI_YML="$(ddev_module_developer_find_ci_yml_for_args "$@")"
+ddev_module_developer_ci_versions_ensure "${CI_YML}"
+
+# CI's job fetches scripts/prepare-cspell.php, and assets/.cspell.json when
+# the project has none, from the GitLab Templates. They come from the same
+# cache as the other upstream files (MODULE_DEVELOPER_UPSTREAM_CACHE_TTL; the
+# cached copy when offline).
+if ! ddev_module_developer_ci_file scripts/prepare-cspell.php "${PREPARE_SCRIPT}"; then
+  echo "Error: couldn't get the GitLab Templates' scripts/prepare-cspell.php, and there is no cached copy." >&2
+  exit 1
+fi
 
 # If the project has its own .cspell.json, back it up before prepare-cspell.php
-# modifies it in place. Otherwise download the canonical default from the
-# GitLab Templates repository (identical to the CI job).
+# modifies it in place. Otherwise use the GitLab Templates' default, as CI does.
 HAS_CONFIG=0
 if [ -f ".cspell.json" ]; then
   HAS_CONFIG=1
   CONFIG_BACKUP=$(mktemp /tmp/cspell-config-XXXXXX.json)
   cp ".cspell.json" "${CONFIG_BACKUP}"
-else
-  curl -fsSL -o ".cspell.json" \
-    https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/assets/.cspell.json
+elif ! ddev_module_developer_ci_file assets/.cspell.json .cspell.json; then
+  echo "Error: couldn't get the GitLab Templates' assets/.cspell.json, and there is no cached copy." >&2
+  exit 1
 fi
 
-# Parse _CSPELL_* variables from .gitlab-ci.yml if present, replicating what
-# CI sets automatically from the pipeline variables block.
-if [ -f ".gitlab-ci.yml" ]; then
-  for var in _CSPELL_WORDS _CSPELL_FLAGWORDS _CSPELL_IGNORE_PATHS _CSPELL_IGNORE_STANDARD_FILES _CSPELL_DICTIONARY; do
-    value=$(grep -m1 "^\s*${var}:" ".gitlab-ci.yml" | sed -E "s/^\s*${var}:\s*//" | tr -d "'\"")
-    if [ -n "${value}" ]; then
-      export "${var}=${value}"
-    fi
-  done
-fi
+# The _CSPELL_* variables as CI's cspell job sees them, from the active
+# .gitlab-ci.yml: the job's variables:, then the top level, else the
+# environment, else upstream's default. prepare-cspell.php reads most of them
+# from the environment; _CSPELL_EXTRA and _CSPELL_SHOW_PROGRESS go on the
+# cspell command line, as in CI.
+for var in _CSPELL_WORDS _CSPELL_FLAGWORDS _CSPELL_MINWORDLENGTH _CSPELL_IGNORE_PATHS \
+           _CSPELL_IGNORE_STANDARD_FILES _CSPELL_DICTIONARY _CSPELL_EXTRA _CSPELL_SHOW_PROGRESS; do
+  if value="$(ddev_module_developer_ci_job_env_var "${CI_YML}" cspell "${var}")"; then
+    export "${var}=${value}"
+  fi
+done
 
-# Mirror the CI default: _CSPELL_DICTIONARY defaults to .cspell-project-words.txt.
-# prepare-cspell.php only registers the dictionary when this variable is set,
-# so without this default the file is silently ignored when running locally.
-export _CSPELL_DICTIONARY="${_CSPELL_DICTIONARY:-.cspell-project-words.txt}"
+# Upstream's default, for when its files can't be read: prepare-cspell.php
+# only registers the dictionary when this variable is set, so without it the
+# file would be silently ignored.
+export _CSPELL_DICTIONARY="${_CSPELL_DICTIONARY-.cspell-project-words.txt}"
+
+# CI: --no-progress unless _CSPELL_SHOW_PROGRESS is 1; then $_CSPELL_EXTRA,
+# word-split as its shell does.
+CSPELL_PROGRESS=(--no-progress)
+[ "${_CSPELL_SHOW_PROGRESS:-}" != "1" ] || CSPELL_PROGRESS=()
+read -ra CSPELL_EXTRA <<< "${_CSPELL_EXTRA:-}"
 
 # Run prepare-cspell.php, which modifies .cspell.json in place.
 # Set the CI environment variables the script depends on.
@@ -74,9 +253,49 @@ export CI_PROJECT_DIR
 CI_PROJECT_DIR=$(pwd)
 php "${PREPARE_SCRIPT}"
 
-# Invoke cspell with the same flags and path as the CI job.
-"${CSPELL}" -c .cspell.json --show-suggestions --show-context --no-progress "${@:-.}"
-EXIT_CODE=$?
+if [ "${ACCEPT_WORDS_MODE}" -eq 1 ]; then
+  # Harvest unrecognised words instead of reporting them as failures, and
+  # merge them into the project dictionary (deduped and sorted). This does
+  # not fix any misspellings — it only accepts words into the dictionary so
+  # they stop being reported.
+  # CI removes -v and --verbose from _CSPELL_EXTRA here, so their output
+  # doesn't end up in the word list.
+  read -ra HARVEST_EXTRA <<< "$(printf '%s' "${_CSPELL_EXTRA:-}" | sed -E 's/(-v|--verbose)//g')"
+  WORDS_OUTPUT=$(run_cspell -c .cspell.json --words-only --unique --no-progress "${HARVEST_EXTRA[@]}" "${@:-.}")
+  WORDS_EXIT_CODE=$?
+
+  if [ -z "${WORDS_OUTPUT}" ] && [ "${WORDS_EXIT_CODE}" -ne 0 ]; then
+    # No words were harvested and cspell reported a failure: something other
+    # than "found unknown words" went wrong (e.g. a config error). Surface it
+    # rather than silently reporting "no new words".
+    EXIT_CODE=${WORDS_EXIT_CODE}
+  else
+    DICT_FILE="${_CSPELL_DICTIONARY:-.cspell-project-words.txt}"
+    BEFORE_COUNT=0
+    [ -f "${DICT_FILE}" ] && BEFORE_COUNT=$(grep -c '' "${DICT_FILE}")
+
+    DICT_TMP=$(mktemp /tmp/cspell-dict-XXXXXX.txt)
+    {
+      [ -f "${DICT_FILE}" ] && cat "${DICT_FILE}"
+      [ -n "${WORDS_OUTPUT}" ] && printf '%s\n' "${WORDS_OUTPUT}"
+    } | sort -u | awk 'NF' > "${DICT_TMP}"
+    mv "${DICT_TMP}" "${DICT_FILE}"
+    DICT_TMP=""
+
+    AFTER_COUNT=$(grep -c '' "${DICT_FILE}")
+    NEW_WORDS=$((AFTER_COUNT - BEFORE_COUNT))
+    if [ "${NEW_WORDS}" -gt 0 ]; then
+      printf "cspell --accept-words: added %d new word(s) to %s\n" "${NEW_WORDS}" "${DICT_FILE}"
+    else
+      printf "cspell --accept-words: no new words found; %s unchanged\n" "${DICT_FILE}"
+    fi
+    EXIT_CODE=0
+  fi
+else
+  # Invoke cspell with the same flags and path as the CI job.
+  run_cspell -c .cspell.json --show-suggestions --show-context "${CSPELL_PROGRESS[@]}" "${CSPELL_EXTRA[@]}" "${@:-.}"
+  EXIT_CODE=$?
+fi
 
 # Restore or remove .cspell.json.
 if [ "${HAS_CONFIG}" -eq 1 ]; then
