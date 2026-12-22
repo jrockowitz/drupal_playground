@@ -11,16 +11,32 @@
 # require php-parallel-lint/php-parallel-lint). Fall back to the global binary.
 PARALLEL_LINT="${DDEV_APPROOT}/vendor/bin/parallel-lint"
 if [ ! -x "${PARALLEL_LINT}" ]; then
-  if ! command -v parallel-lint >/dev/null 2>&1; then
-    echo "parallel-lint is not installed."
-    echo "Run 'ddev restart' to build the updated web container."
-    exit 0
-  fi
-  PARALLEL_LINT="parallel-lint"
+  PARALLEL_LINT="$(command -v parallel-lint 2>/dev/null)"
 fi
 
 # shellcheck source=../../module-developer/lib/init.sh
 source /mnt/ddev_config/module-developer/lib/init.sh
+
+# MODULE_DEVELOPER_DRUPAL_ROOT / MODULE_DEVELOPER_PHP (see init.sh). Against a
+# variant build, the build's own parallel-lint runs with the build's PHP
+# (parallel-lint lints with the PHP that runs it). It still lints the live
+# files, not the build: CI runs it in $CI_PROJECT_DIR, a real clone of the
+# module, because parallel-lint doesn't follow symlinks, and the build's module
+# folder is made of symlinks. So paths aren't translated.
+ddev_module_developer_drupal_root || exit 1
+if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
+  PARALLEL_LINT="${DDEV_MODULE_DEVELOPER_BUILD}/vendor/bin/parallel-lint"
+  if [ ! -f "${PARALLEL_LINT}" ]; then
+    echo "parallel-lint isn't installed in the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build (${PARALLEL_LINT})." >&2
+    exit 1
+  fi
+elif [ -z "${PARALLEL_LINT}" ]; then
+  echo "parallel-lint is not installed."
+  echo "Run 'ddev restart' to build the updated web container."
+  exit 0
+fi
+RUN=("${PARALLEL_LINT}")
+[ -z "${DDEV_MODULE_DEVELOPER_PHP_CMD}" ] || RUN=("${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${PARALLEL_LINT}")
 
 # Default to the current directory when no path is given, matching CI behaviour
 # where the tool is always passed an explicit path.
@@ -28,20 +44,22 @@ if [ "$#" -eq 0 ]; then
   set -- .
 fi
 
-# Parse _PARALLEL_LINT_EXTRA from .gitlab-ci.yml if present, replicating CI's
-# automatic variable injection.
-if [ -f ".gitlab-ci.yml" ]; then
-  value=$(grep -m1 "^\s*_PARALLEL_LINT_EXTRA:" ".gitlab-ci.yml" \
-          | sed -E "s/^\s*_PARALLEL_LINT_EXTRA:\s*//" | tr -d "'\"")
-  if [ -n "${value}" ]; then
-    export _PARALLEL_LINT_EXTRA="${value}"
-  fi
-fi
+# _PARALLEL_LINT_EXTRA as CI's composer-lint job sees it, from the active
+# .gitlab-ci.yml (the first one found walking up from the path argument): the
+# job's variables:, then the top level, else the environment, else upstream's
+# default.
+CI_YML="$(ddev_module_developer_find_ci_yml_for_args "$@")"
+ddev_module_developer_ci_versions_ensure "${CI_YML}"
+_PARALLEL_LINT_EXTRA="$(ddev_module_developer_ci_job_env_var "${CI_YML}" composer-lint _PARALLEL_LINT_EXTRA)"
+
+# PHP against CI's after a run from a terminal (see "Environment warnings
+# after a standalone run" in init.sh).
+ddev_module_developer_env_for "php" "$@"
 
 # Drupal file extensions, matching the Drupal GitLab CI template.
 # --exclude flags prevent scanning vendored and generated code.
 # shellcheck disable=SC2086
-exec "${PARALLEL_LINT}" \
+ddev_module_developer_exec "${RUN[@]}" \
   -e php,module,install,theme,inc,profile \
   --exclude vendor \
   --exclude node_modules \

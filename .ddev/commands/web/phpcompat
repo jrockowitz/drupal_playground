@@ -10,8 +10,33 @@
 # shellcheck source=../../module-developer/lib/init.sh
 source /mnt/ddev_config/module-developer/lib/init.sh
 
+# testVersion: from the lowest PHP version any Drupal GitLab CI job for the
+# module runs on (the current pipeline's PHP_VERSION, i.e. _TARGET_PHP, plus
+# each opted-in variant CI would run), resolved from upstream by
+# ci-versions.sh. A testVersion given on the command line wins.
+TEST_VERSION_ARGS=()
+case " $* " in
+  *testVersion*) ;;
+  *)
+    # shellcheck source=../../module-developer/lib/ci-versions.sh
+    source "${DDEV_MODULE_DEVELOPER_DIR}/lib/ci-versions.sh"
+    DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2
+    DDEV_MODULE_DEVELOPER_MAX_TIME=10
+    ddev_module_developer_ci_versions_load "$(ddev_module_developer_find_ci_yml_for_args "$@")"
+    if MIN_PHP="$(ddev_module_developer_ci_versions_min_php)"; then
+      echo "PHP compatibility: testVersion ${MIN_PHP}- (the lowest PHP the module's CI jobs use)"
+    else
+      # Upstream unavailable and nothing set in .gitlab-ci.yml: fall back to
+      # the PHP running here rather than a hard-coded version.
+      MIN_PHP="$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;')"
+      echo "PHP compatibility: testVersion ${MIN_PHP}- (the local PHP; CI's PHP versions are unknown — upstream files unavailable)"
+    fi
+    TEST_VERSION_ARGS=(--runtime-set testVersion "${MIN_PHP}-")
+    ;;
+esac
+
 exec /usr/local/phpcompat/vendor/bin/phpcs \
-  --runtime-set testVersion 8.2- \
+  "${TEST_VERSION_ARGS[@]}" \
   --standard=PHPCompatibility \
   --extensions=php,module,inc,install,test,profile,theme \
   "$@"

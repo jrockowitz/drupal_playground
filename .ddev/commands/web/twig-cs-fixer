@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+
+## Description: Lint Twig templates using Drupal core's coding standards
+## Usage: twig-cs-fixer [lint] [--fix] [options] [path...]
+## Example: "ddev twig-cs-fixer web/modules/custom/mymodule"
+## ExecRaw: true
+## HostWorkingDir: true
+## MutagenSync: true
+
+set -e
+
+# Use Module Developer's host path handling.
+# shellcheck source=../../module-developer/lib/init.sh
+source /mnt/ddev_config/module-developer/lib/init.sh
+
+if [[ ${1:-} == lint ]]; then
+  shift
+fi
+
+# Core's cache path is relative to the working directory.
+exec "${DDEV_APPROOT}/vendor/bin/twig-cs-fixer" lint \
+  --config="${DDEV_APPROOT}/${DDEV_DOCROOT}/core/.twig-cs-fixer.php" --no-cache "$@"

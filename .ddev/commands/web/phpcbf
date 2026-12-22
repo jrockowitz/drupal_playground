@@ -23,16 +23,14 @@ if [ "$#" -eq 0 ]; then
   set -- .
 fi
 
-# Use project-level config if present at the project root.
-for config in phpcs.xml phpcs.xml.dist .phpcs.xml; do
-  if [ -f "${DDEV_APPROOT}/${config}" ]; then
-    exec "${PHPCBF}" "$@"
-  fi
-done
+# The same standard as `ddev phpcs` (see ddev_module_developer_phpcs_standard
+# in init.sh). Nothing is written into the project.
+ddev_module_developer_ci_versions_ensure "$(ddev_module_developer_find_ci_yml_for_args "$@")"
+STANDARD="$(ddev_module_developer_phpcs_standard "$@")"
+OPTIONS=()
+[ -z "${STANDARD}" ] || OPTIONS+=(--standard="${STANDARD}")
 
-# No project-level config found; download the Drupal GitLab Templates default
-# so local checks match what the Drupal CI pipeline enforces.
-curl -fsSL -o "${DDEV_APPROOT}/phpcs.xml.dist" \
-  https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/assets/phpcs.xml.dist
-
-exec "${PHPCBF}" "$@"
+# PHP and PHP_CodeSniffer/Coder against CI's after a run from a terminal
+# (see "Environment warnings after a standalone run" in init.sh).
+ddev_module_developer_env_for "php phpcs" "$@"
+ddev_module_developer_exec "${PHPCBF}" "${OPTIONS[@]}" "$@"

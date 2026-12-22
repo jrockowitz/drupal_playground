@@ -35,23 +35,27 @@ if [ "${_has_path}" -eq 0 ]; then
 fi
 unset _has_path _arg
 
+# Drupal core (whose configs and node_modules ESLint uses) against CI's after
+# a run from a terminal (see "Environment warnings after a standalone run" in
+# init.sh).
+ddev_module_developer_env_for "core" "$@"
+
 # Priority 1: project-level ESLint config at the project root — use as-is.
 for config in .eslintrc .eslintrc.json .eslintrc.yaml .eslintrc.yml \
               .eslintrc.js .eslintrc.cjs eslint.config.js eslint.config.cjs; do
   if [ -f "${DDEV_APPROOT}/${config}" ]; then
-    exec "${ESLINT}" "$@"
+    ddev_module_developer_exec "${ESLINT}" "$@"
   fi
 done
 
-# Parse _ESLINT_EXTRA from .gitlab-ci.yml, replicating CI's automatic variable
-# injection. Default matches the GitLab Templates default.
-if [ -f ".gitlab-ci.yml" ]; then
-  value=$(grep -m1 "^\s*_ESLINT_EXTRA:" ".gitlab-ci.yml" | sed -E "s/^\s*_ESLINT_EXTRA:\s*//" | tr -d "'\"")
-  if [ -n "${value}" ]; then
-    export _ESLINT_EXTRA="${value}"
-  fi
-fi
-_ESLINT_EXTRA="${_ESLINT_EXTRA:---quiet}"
+# _ESLINT_EXTRA as CI's eslint job sees it, from the active .gitlab-ci.yml (the
+# first one found walking up from the path argument): the job's variables:,
+# then the top level, else the environment, else upstream's default
+# (--quiet). An empty value counts, so `_ESLINT_EXTRA: ''` shows warnings, as
+# in CI. --quiet when the upstream files can't be read either.
+CI_YML="$(ddev_module_developer_find_ci_yml_for_args "$@")"
+ddev_module_developer_ci_versions_ensure "${CI_YML}"
+_ESLINT_EXTRA="$(ddev_module_developer_ci_job_env_var "${CI_YML}" eslint _ESLINT_EXTRA)" || _ESLINT_EXTRA="--quiet"
 
 CORE_DIR="${DDEV_APPROOT}/${WEB_ROOT}/core"
 PARENT_DIR="$(dirname "$(pwd)")"
@@ -97,8 +101,7 @@ if [ -f "${CORE_DIR}/.eslintrc.passing.json" ] && [ -d "${CORE_DIR}/node_modules
   "${ESLINT}" --no-error-on-unmatched-pattern --ignore-pattern="*.es6.js" \
     --resolve-plugins-relative-to="${CORE_DIR}" \
     --ext=.js,.yml ${_ESLINT_EXTRA} "$@"
-  EXIT_CODE=$?
-  exit ${EXIT_CODE}
+  ddev_module_developer_exit $?
 fi
 
 # Priority 3: bundled fallback config (globally installed plugins).
@@ -132,3 +135,4 @@ fi
   --no-eslintrc -c "${ESLINT_TMPDIR}/.eslintrc.json" \
   --resolve-plugins-relative-to="${ESLINT_TMPDIR}" \
   --ext=.js,.yml ${_ESLINT_EXTRA} "$@"
+ddev_module_developer_exit $?

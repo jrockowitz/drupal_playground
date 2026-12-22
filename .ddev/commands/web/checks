@@ -2,17 +2,16 @@
 #ddev-generated
 
 ## Description: Run all Drupal GitLab CI code quality checks locally
-## Usage: checks [--bonus] [path]
-## Example: "ddev checks" or "ddev checks --bonus web/modules/custom/mymodule"
+## Usage: checks [--bonus] [--strict|--no-strict] [--env-warnings|--no-env-warnings] [--fresh-current|--no-fresh-current] [--variants[=a,b]|--no-variants] [--stale-builds=prompt|rebuild|use|skip] [path]
+## Example: "ddev checks" or "ddev checks --bonus web/modules/custom/mymodule" or "ddev checks --strict" or "ddev checks --fresh-current" or "ddev checks --variants=next-major,drupal-cms" or "ddev checks --stale-builds=rebuild"
 ## ExecRaw: true
 ## HostWorkingDir: true
 
 # Directory containing the individual tool command scripts.
 COMMANDS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-# .gitlab-ci.yml at the project root — read for SKIP_* and _*_ALLOW_FAILURE
-# variables that mirror what the Drupal GitLab CI pipeline respects.
-CI_YML="${DDEV_APPROOT}/.gitlab-ci.yml"
+# The checks this runs don't print their own environment lines; this prints
+# them once, before the summary.
+export DDEV_MODULE_DEVELOPER_ENV_QUIET=1
 
 # Normalize absolute host-path arguments before parsing, so an absolute host path
 # given as TARGET becomes a container path here. This matters because TARGET is
@@ -26,52 +25,653 @@ source /mnt/ddev_config/module-developer/lib/init.sh
 # Argument parsing
 # ---------------------------------------------------------------------------
 
+# Each setting has a flag and, where it makes sense, a MODULE_DEVELOPER_*
+# variable (set under web_environment). A flag always beats its variable, so
+# flags are recorded as "" (not given) / "0" / "1" and resolved afterwards.
+# Add new flags as another case below; unknown flags are ignored so that
+# scripts written for a newer version keep working.
+
 BONUS=0
 TARGET="."
+STRICT_FLAG=""
+ENV_WARNINGS_FLAG=""
+FRESH_CURRENT_FLAG=""
+VARIANTS_FLAG=""
+VARIANTS_LIST_FLAG=""
+STALE_BUILDS_FLAG=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --bonus) BONUS=1 ;;
-    --*)     ;; # Ignore unrecognised flags.
-    *)       TARGET="$1" ;;
+    --bonus)     BONUS=1 ;;
+    --strict)    STRICT_FLAG=1 ;;
+    --no-strict) STRICT_FLAG=0 ;;
+    --env-warnings)    ENV_WARNINGS_FLAG=1 ;;
+    --no-env-warnings) ENV_WARNINGS_FLAG=0 ;;
+    --fresh-current)    FRESH_CURRENT_FLAG=1 ;;
+    --no-fresh-current) FRESH_CURRENT_FLAG=0 ;;
+    --variants)    VARIANTS_FLAG=1; VARIANTS_LIST_FLAG="" ;;
+    --variants=*)  VARIANTS_FLAG=1; VARIANTS_LIST_FLAG="${1#--variants=}" ;;
+    --no-variants) VARIANTS_FLAG=0; VARIANTS_LIST_FLAG="" ;;
+    --stale-builds=*) STALE_BUILDS_FLAG="${1#--stale-builds=}" ;;
+    --stale-builds)
+      echo "--stale-builds needs a value: --stale-builds=prompt, rebuild, use or skip." >&2
+      exit 2
+      ;;
+    --*)         ;; # Ignore unrecognised flags.
+    *)           TARGET="$1" ;;
   esac
   shift
 done
+
+# --strict: a check that CI allows to fail only by the template's default
+# (no explicit project setting) is reported as ✗ instead of ⚠.
+if [ -n "${STRICT_FLAG}" ]; then
+  STRICT="${STRICT_FLAG}"
+elif [ "${MODULE_DEVELOPER_STRICT:-0}" = "1" ]; then
+  STRICT=1
+else
+  STRICT=0
+fi
+
+# --env-warnings: after the last check, warn where the local PHP, Drupal core
+# or database differ from what CI uses. On by default.
+if [ -n "${ENV_WARNINGS_FLAG}" ]; then
+  ENV_WARNINGS="${ENV_WARNINGS_FLAG}"
+elif [ "${MODULE_DEVELOPER_ENV_WARNINGS:-1}" = "0" ]; then
+  ENV_WARNINGS=0
+else
+  ENV_WARNINGS=1
+fi
+
+# --fresh-current: build CI's `current` variant when it is missing or stale,
+# and run composer-lint, phpcs, phpstan and phpunit against it. Off by default.
+if [ -n "${FRESH_CURRENT_FLAG}" ]; then
+  FRESH_CURRENT="${FRESH_CURRENT_FLAG}"
+elif [ "${MODULE_DEVELOPER_FRESH_CURRENT:-0}" = "1" ]; then
+  FRESH_CURRENT=1
+else
+  FRESH_CURRENT=0
+fi
+
+# --variants: run phpstan for the opted-in variants that are built and fresh
+# (on by default). --variants=a,b also runs the named built variants that
+# aren't opted in. --no-variants still lists them, as not run.
+# MODULE_DEVELOPER_VARIANTS: "0" off, "1" (or unset) on, or a list as for
+# --variants=. VARIANTS_OFF says what turned them off.
+VARIANTS_OFF=""
+if [ -n "${VARIANTS_FLAG}" ]; then
+  VARIANTS="${VARIANTS_FLAG}"
+  VARIANTS_LIST="${VARIANTS_LIST_FLAG}"
+  VARIANTS_OFF="--no-variants"
+else
+  case "${MODULE_DEVELOPER_VARIANTS:-1}" in
+    0) VARIANTS=0 ;;
+    1) VARIANTS=1 ;;
+    *) VARIANTS=1; VARIANTS_LIST="${MODULE_DEVELOPER_VARIANTS}" ;;
+  esac
+  VARIANTS_OFF="MODULE_DEVELOPER_VARIANTS is 0"
+fi
+: "${VARIANTS_LIST:=}"
+
+# --stale-builds: what to do with a variant whose build is stale: ask
+# (prompt, the default), rebuild it after the site's lint checks and run it
+# (rebuild), run the stale build, labelled "(stale build)" (use), or list it
+# as not run (skip). Without a terminal to ask on, prompt acts as skip. Only
+# an answer to the prompt builds a never-built variant. STALE_BUILDS_FROM
+# names the setting, for the summary.
+if [ -n "${STALE_BUILDS_FLAG}" ]; then
+  case "${STALE_BUILDS_FLAG}" in
+    prompt | rebuild | use | skip) ;;
+    *)
+      echo "--stale-builds: unknown value '${STALE_BUILDS_FLAG}'. Use prompt, rebuild, use or skip." >&2
+      exit 2
+      ;;
+  esac
+  STALE_BUILDS="${STALE_BUILDS_FLAG}"
+  STALE_BUILDS_FROM="--stale-builds=${STALE_BUILDS}"
+else
+  STALE_BUILDS="${MODULE_DEVELOPER_STALE_BUILDS:-prompt}"
+  case "${STALE_BUILDS}" in
+    prompt | rebuild | use | skip) ;;
+    *)
+      echo "MODULE_DEVELOPER_STALE_BUILDS: unknown value '${STALE_BUILDS}', so 'prompt' is used. Use prompt, rebuild, use or skip." >&2
+      STALE_BUILDS=prompt
+      ;;
+  esac
+  STALE_BUILDS_FROM="MODULE_DEVELOPER_STALE_BUILDS is ${STALE_BUILDS}"
+fi
 
 # ---------------------------------------------------------------------------
 # .gitlab-ci.yml helpers
 # ---------------------------------------------------------------------------
 
-# Return the raw string value of a top-level variable from .gitlab-ci.yml, or
-# an empty string when the file or variable is absent.
-_ci_var() {
-  local name="${1}"
-  if [ -f "${CI_YML}" ]; then
-    local val
-    val=$(grep -m1 "^\s*${name}:" "${CI_YML}" \
-          | sed -E "s/^\s*${name}:\s*//" | tr -d "'\"" | tr -d ' ')
-    echo "${val}"
-    return
-  fi
-  echo ""
+# The active .gitlab-ci.yml for the target: the first one found walking up from
+# TARGET, stopping at the project root (see init.sh). Read for SKIP_* and
+# _*_ALLOW_FAILURE variables that mirror what the Drupal GitLab CI pipeline
+# respects. Empty when there is none.
+CI_YML="$(ddev_module_developer_find_ci_yml "${TARGET}")"
+
+# Return <NAME> as CI's <job> sees it in the active .gitlab-ci.yml, or an
+# empty string when nothing sets it: the job's `variables:`, then those of
+# <parent> (which a variant job `extends:`, so `phpunit:`'s reach
+# `phpunit (next minor)`), then the top level, with $VAR references
+# expanded. GitLab evaluates the templates' `rules: if:` (SKIP_*,
+# _*_ALLOW_FAILURE) with the job's own variables. A value set to '' counts
+# as set, as in GitLab. Either job may be empty.
+# Usage: _ci_job_var <job> <parent> <NAME>
+_ci_job_var() {
+  local job value
+  for job in ${1:+"$1"} ${2:+"$2"}; do
+    value="$(ddev_module_developer_ci_job_var "${CI_YML}" "${job}" "${3}")"
+    if [ -n "${value}" ] || _md_file_sets "${CI_YML}" "${job}" "${3}"; then
+      _md_expand "" "${value}"
+      return 0
+    fi
+  done
+  _md_expand "" "$(ddev_module_developer_ci_var "${CI_YML}" "${3}")"
 }
 
-# Echo "1" when the SKIP_* variable for a job is set to a truthy value.
+# The upstream job each SKIP_* variable belongs to.
+declare -A SKIP_JOB=(
+  [SKIP_COMPOSER_LINT]=composer-lint [SKIP_PHPCS]=phpcs [SKIP_PHPSTAN]=phpstan
+  [SKIP_ESLINT]=eslint [SKIP_STYLELINT]=stylelint [SKIP_CSPELL]=cspell
+  [SKIP_PHPUNIT]=phpunit
+)
+
+# Echo "1" when <SKIP_VAR> is "1" for <job> (default: the variable's own
+# job; a variant job gives its parent too), else "0".
+# Usage: _is_skip <SKIP_VAR> [<job> <parent>]
 _is_skip() {
-  local val; val="$(_ci_var "${1}")"
+  local val
+  val="$(_ci_job_var "${2:-${SKIP_JOB[${1}]:-}}" "${3:-}" "${1}")"
   [ "${val}" = "1" ] && echo 1 || echo 0
 }
 
-# Echo "1" when the job's allow_failure flag is enabled.
-# Per-tool variable (_PHPCS_ALLOW_FAILURE etc.) takes precedence over the
-# global _ALL_VALIDATE_ALLOW_FAILURE, matching GitLab CI precedence rules.
+# _allow_failure <job> <VAR> <default:0|1> [<use_global:0|1>] [<parent job>] [<strict:0|1>]
+#   Echo "<0|1>:<source>": whether the job's failures are warnings, and what
+#   decided it. Mirrors the Drupal GitLab Templates rules, first match wins:
+#     1. the per-tool variable, when it is "1" or "0" (other values are
+#        ignored, as the upstream rules only test for those two)
+#     2. _ALL_VALIDATE_ALLOW_FAILURE, "1" or "0" (validate jobs only)
+#     3. the job-level `allow_failure: true|false` on <job> in the active
+#        .gitlab-ci.yml (the `{exit_codes: …}` form isn't a scalar, reads as
+#        nothing and falls through to the default); else on <parent job>,
+#        which a variant job `extends:` (`phpstan (next minor)` extends
+#        `phpstan`, so a key on `phpstan:` reaches it unless the variant job
+#        sets its own)
+#     4. the template's job-level default; under --strict this becomes 0,
+#        unless <strict> is 0 (variant jobs: --strict doesn't apply to them)
+#   An empty <VAR> skips step 1 (the variant phpunit jobs have no variable).
+#   <source> is the variable name, "job <name>" or "default"/"strict"
+#   ("variant-default" when <strict> is given).
 _allow_failure() {
-  local per_tool; per_tool="$(_ci_var "${1}")"
-  if [ -n "${per_tool}" ]; then
-    [ "${per_tool}" = "1" ] && echo 1 || echo 0
-    return
+  local job="${1}" var="${2}" default="${3}" use_global="${4:-1}" parent="${5:-}" strict="${6:-${STRICT}}" val
+  if [ -n "${var}" ]; then
+    val="$(_ci_job_var "${job}" "${parent}" "${var}")"
+    case "${val}" in
+      1|0) echo "${val}:${var}"; return ;;
+    esac
   fi
-  local global; global="$(_ci_var _ALL_VALIDATE_ALLOW_FAILURE)"
-  [ "${global}" = "1" ] && echo 1 || echo 0
+  if [ "${use_global}" = "1" ]; then
+    val="$(_ci_job_var "${job}" "${parent}" _ALL_VALIDATE_ALLOW_FAILURE)"
+    case "${val}" in
+      1|0) echo "${val}:_ALL_VALIDATE_ALLOW_FAILURE"; return ;;
+    esac
+  fi
+  val="$(ddev_module_developer_ci_job_allow_failure "${CI_YML}" "${job}")"
+  if [ -z "${val}" ] && [ -n "${parent}" ]; then
+    val="$(ddev_module_developer_ci_job_allow_failure "${CI_YML}" "${parent}")"
+    job="${parent}"
+  fi
+  case "${val}" in
+    true)  echo "1:job ${job}"; return ;;
+    false) echo "0:job ${job}"; return ;;
+  esac
+  if [ "${default}" = "1" ] && [ "${strict}" = "1" ]; then
+    echo "0:strict"
+  elif [ -n "${6:-}" ]; then
+    # A variant job, which --strict doesn't apply to.
+    echo "${default}:variant-default"
+  else
+    echo "${default}:default"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# CI variants
+# ---------------------------------------------------------------------------
+
+# Which variants the active .gitlab-ci.yml opts into, and the versions CI
+# would use, from module-developer/lib/ci-versions.sh (the same rows as
+# `ddev variants list`). Each opted-in variant's phpstan and phpunit jobs get
+# a line after the site job of the same tool. A variant phpstan or phpunit
+# job runs when the variant is built and fresh (`ddev variants build`),
+# against the build, with CI's allow_failure for that job; otherwise the line
+# is a `-` with the reason, which changes neither the exit code nor the
+# counts. A stale or never-built build is rebuilt only when the
+# prompt is answered that way, or with --stale-builds=rebuild (see "Stale
+# and never-built variant builds" below).
+#
+# Upstream files are cached in the module-developer volume (24h by default).
+# Use short download timeouts here, so an offline run that has to try the
+# network doesn't hold up the checks.
+# shellcheck source=../../module-developer/lib/ci-versions.sh
+source "${DDEV_MODULE_DEVELOPER_DIR}/lib/ci-versions.sh"
+DDEV_MODULE_DEVELOPER_CONNECT_TIMEOUT=2
+DDEV_MODULE_DEVELOPER_MAX_TIME=10
+ddev_module_developer_ci_versions_load "${CI_YML}"
+
+# --variants=a,b: the named variants, checked against the variant names.
+declare -A VARIANTS_NAMED=()
+if [ -n "${VARIANTS_LIST}" ]; then
+  IFS=',' read -r -a _v_names <<< "${VARIANTS_LIST}"
+  for _v_name in "${_v_names[@]}"; do
+    _v_name="${_v_name//[[:space:]]/}"
+    [ -n "${_v_name}" ] || continue
+    if [ "${_v_name}" = "current" ]; then
+      echo "--variants: 'current' is the site's own run; --fresh-current runs it against a CI-style current build." >&2
+      exit 2
+    fi
+    _v_known=""
+    for _v in "${DDEV_MODULE_DEVELOPER_VARIANTS[@]}" drupal-cms; do
+      [ "${_v}" = "${_v_name}" ] && _v_known=1
+    done
+    if [ -z "${_v_known}" ]; then
+      echo "--variants: unknown variant '${_v_name}'. Variants: max-php, previous-minor, previous-major, next-minor, next-major, drupal-cms." >&2
+      exit 2
+    fi
+    VARIANTS_NAMED["${_v_name}"]=1
+  done
+fi
+
+# "max-php" → "max PHP", "next-minor" → "next minor".
+_variant_label() {
+  case "${1}" in
+    max-php) echo "max PHP" ;;
+    drupal-cms) echo "Drupal CMS" ;;
+    *)       echo "${1//-/ }" ;;
+  esac
+}
+
+# Set when OPT_IN_TEST_CURRENT isn't "1": the site phpstan and phpunit are
+# skipped, as `.opt-in-current-rule` turns off CI's current phpstan and
+# phpunit jobs. The lint jobs keep running. Upstream unavailable ("?") keeps
+# them running.
+CURRENT_OPT_OUT=""
+
+# Set when the module has no test class: CI's `.phpunit-tests-exist-rule`
+# (`exists: '**/tests/**/*Test.php'`, the last rule of every phpunit job at
+# 293f46e0) then leaves out all its phpunit jobs. GitLab matches the glob
+# against the repository, from $CI_PROJECT_DIR (the module root); `**/`
+# also matches no directory, so tests/FooTest.php counts. vendor and
+# node_modules, never in a CI clone, are left out. No module: unset, and
+# PHPUnit runs as before.
+NO_TESTS=""
+if _nt_root="$(ddev_module_developer_module_root "${TARGET}")"; then
+  if [ -z "$(cd "${_nt_root}" && find . \( -name .git -o -name vendor -o -name node_modules \) -prune \
+    -o -type f -name '*Test.php' -path '*/tests/*' -print -quit 2>/dev/null)" ]; then
+    NO_TESTS="not run in CI — no tests: nothing matches **/tests/**/*Test.php"
+  fi
+fi
+
+# One entry per variant job, in main.yml's order:
+# "<variant> <tool> <CI job> <label> <note> <php>", separated by \x1f (not a
+# tab, which `read` would collapse when <note> is empty). A blank <note> means the
+# job runs here when the variant's build is fresh; otherwise it is the reason
+# for the `-` line.
+variant_jobs=()
+# Variants named in --variants that the .gitlab-ci.yml doesn't opt into.
+variants_not_opted=()
+
+while IFS=$'\t' read -r _v_name _v_job _v_opted _v_core _v_php _v_stability _v_reason; do
+  if [ "${_v_name}" = "current" ]; then
+    if [ "${_v_opted}" = "0" ]; then
+      CURRENT_OPT_OUT="opted out of current, OPT_IN_TEST_CURRENT is \"$(ddev_module_developer_ci_versions_var current OPT_IN_TEST_CURRENT)\""
+    fi
+    continue
+  fi
+  _v_named="${VARIANTS_NAMED[${_v_name}]:-}"
+  # Without a .gitlab-ci.yml there is no pipeline, so no variant is opted in,
+  # whatever upstream's defaults say (since 1.17.7, next minor's is "1" while
+  # a beta or rc exists). One named in --variants still runs.
+  [ -n "${CI_YML}" ] || _v_opted=0
+  [ "${_v_opted}" = "1" ] || [ -n "${_v_named}" ] || continue
+  [ "${_v_opted}" = "1" ] || variants_not_opted+=("${_v_name}")
+
+  _v_label="$(_variant_label "${_v_name}")"
+  case "${_v_core}" in '?' | '-') ;; *) _v_label+=" · ${_v_core}" ;; esac
+  case "${_v_php}" in '?' | '-') ;; *) _v_label+=" · PHP ${_v_php}" ;; esac
+
+  while IFS=$'\t' read -r _v_tool _v_ci_job; do
+    case "${_v_tool}" in
+      phpstan) _v_skip="SKIP_PHPSTAN" ;;
+      phpunit) _v_skip="SKIP_PHPUNIT" ;;
+      *) continue ;;
+    esac
+    # Same order as the CI job's rules: the opt-in rule (a blank CORE_*),
+    # then SKIP_*, then the max PHP check, then (phpunit) the tests-exist
+    # rule. Other reasons (a missing php${V}, a blank DRUPAL_CORE) only
+    # stop the variant here. A variant named in --variants runs even when
+    # CI's max PHP check would skip it.
+    _v_max=0
+    [[ "${_v_reason}" != "CORE_PHP_MAX equals CORE_PHP_MIN"* ]] || _v_max=1
+    if [[ "${_v_reason}" == CORE_*" is blank" ]]; then
+      _v_note="not run in CI — ${_v_reason}"
+    elif [ "$(_is_skip "${_v_skip}" "${_v_ci_job}" "${_v_tool}")" = "1" ]; then
+      _v_note="skipped — ${_v_skip}"
+    elif [ "${_v_reason}" = "upstream versions unavailable" ]; then
+      _v_note="versions unknown — upstream files unavailable"
+    elif [ "${_v_max}" = "1" ] && [ -z "${_v_named}" ]; then
+      _v_note="not run in CI — ${_v_reason}"
+    elif [ "${_v_tool}" = "phpunit" ] && [ -n "${NO_TESTS}" ]; then
+      _v_note="${NO_TESTS}"
+    elif [ "${_v_max}" = "1" ]; then
+      _v_note=""
+    else
+      _v_note="${_v_reason}"
+    fi
+    variant_jobs+=("${_v_name}"$'\x1f'"${_v_tool}"$'\x1f'"${_v_ci_job}"$'\x1f'"${_v_label}"$'\x1f'"${_v_note}"$'\x1f'"${_v_php}")
+  done < <(ddev_module_developer_ci_versions_jobs "${_v_name}")
+done < <(ddev_module_developer_ci_versions_rows)
+
+# CI's `Drupal CMS` job (OPT_IN_TEST_DRUPAL_CMS, or --variants=drupal-cms):
+# one entry, tool "drupal-cms", run with `ddev variants run drupal-cms`
+# against the drupal-cms build. It has no SKIP_* variable. DCMS_NOTE says
+# when the drupal_cms file CI's job takes its steps from (see
+# ddev_module_developer_ci_versions_dcms) differs from the copy the add-on
+# mirrors (from the cache only; the build downloads it). Once the build
+# states are known, _dcms_entry_label adds the drupal_cms release (DCMS_SOURCE)
+# the build recorded, if there is one.
+DCMS_NOTE=""
+IFS=$'\t' read -r _v_name _v_job _v_opted _v_template _v_version _v_php _v_reason < <(ddev_module_developer_ci_versions_dcms_row)
+[ -n "${CI_YML}" ] || _v_opted=0
+if [ "${_v_opted}" = "1" ] || [ -n "${VARIANTS_NAMED[drupal-cms]:-}" ]; then
+  [ "${_v_opted}" = "1" ] || variants_not_opted+=("drupal-cms")
+  _v_label="Drupal CMS"
+  if ddev_module_developer_ci_versions_dcms 1 >/dev/null 2>&1; then
+    DCMS_NOTE="$(ddev_module_developer_ci_versions_dcms_note)"
+  fi
+  case "${_v_template}" in '?' | '-') ;; *) _v_label+=" · ${_v_template##*/} ${_v_version}" ;; esac
+  case "${_v_php}" in '?' | '-') ;; *) _v_label+=" · PHP ${_v_php}" ;; esac
+  case "${_v_reason}" in
+    "upstream versions unavailable") _v_note="versions unknown — upstream files unavailable" ;;
+    *) _v_note="${_v_reason}" ;;
+  esac
+  variant_jobs+=("drupal-cms"$'\x1f'"drupal-cms"$'\x1f'"Drupal CMS"$'\x1f'"${_v_label}"$'\x1f'"${_v_note}"$'\x1f'"${_v_php}")
+fi
+
+# The state of each listed variant's build: VARIANT_STATUS / _REASON /
+# _INSTALLED / _DIR per variant, from ddev_module_developer_variant_status,
+# for the module at TARGET (its module root's .gitlab-ci.yml, as `ddev
+# variants build` and the tools read it). VARIANT_NO_MODULE is set when TARGET
+# isn't in a module. Only read, never built: worked out before any check
+# runs.
+declare -A VARIANT_STATUS=() VARIANT_REASON=() VARIANT_INSTALLED=() VARIANT_DIR=()
+# A failed drupal-cms build that reads as stale (its inputs changed since, or
+# it is past the age limit): the error it failed with.
+declare -A VARIANT_FAILED_ERROR=()
+VARIANT_NO_MODULE=""
+VARIANT_ROOT=""
+_variant_builds() {
+  local entry v root build_yml scripts changed
+  local -A seen=()
+  [ "${#variant_jobs[@]}" -gt 0 ] || return 0
+  # shellcheck source=../../module-developer/lib/variants.sh
+  source "${DDEV_MODULE_DEVELOPER_DIR}/lib/variants.sh"
+  if ! root="$(ddev_module_developer_variants_module_root "${TARGET}")"; then
+    VARIANT_NO_MODULE="no module at ${TARGET} (no *.info.yml or recipe.yml)"
+    return 0
+  fi
+  VARIANT_ROOT="${root}"
+  build_yml="$(ddev_module_developer_find_ci_yml "${root}")"
+  [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${build_yml}"
+  ddev_module_developer_variants_project "${root}"
+  # The upstream scripts' hashes come from the cache only, as in
+  # ddev_module_developer_variant_use.
+  scripts="$(ddev_module_developer_ci_versions_scripts_cache_dir)"
+  DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
+  [ -s "${scripts}/expand_composer_json.php" ] && DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="${scripts}"
+  for entry in "${variant_jobs[@]}"; do
+    v="${entry%%$'\x1f'*}"
+    [ -z "${seen[${v}]:-}" ] || continue
+    seen["${v}"]=1
+    ddev_module_developer_variant_status "${root}" "${v}"
+    VARIANT_STATUS["${v}"]="${MDV_STATUS}"
+    VARIANT_REASON["${v}"]="${MDV_REASON}"
+    VARIANT_INSTALLED["${v}"]="${MDV_INSTALLED}"
+    VARIANT_DIR["${v}"]="$(ddev_module_developer_variant_dir "${v}")"
+    # A drupal-cms build that failed in one of CI's steps counts as the
+    # job's result until something changes; then it is stale, so the prompt
+    # (or --stale-builds) can rebuild it.
+    if [ "${v}" = "drupal-cms" ] && [ "${MDV_STATUS}" = "failed" ]; then
+      changed="$(ddev_module_developer_dcms_failed_changes "${root}" "${VARIANT_DIR[${v}]}")"
+      if [ -n "${changed}" ]; then
+        VARIANT_FAILED_ERROR["${v}"]="${MDV_REASON}"
+        VARIANT_STATUS["${v}"]="stale"
+        VARIANT_REASON["${v}"]="the last build failed; ${changed}"
+      fi
+    fi
+  done
+  DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
+  [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${CI_YML}"
+}
+
+# ---------------------------------------------------------------------------
+# Stale and never-built variant builds
+# ---------------------------------------------------------------------------
+#
+# Before any check runs, one prompt lists the variants checks would run
+# whose build is stale or has never been built. Stale builds: [R]ebuild and
+# run (default) / [u]se stale / [s]kip, one answer for all of them.
+# Never-built ones: build and run them? [y/N]. --stale-builds=rebuild|use|skip
+# (or MODULE_DEVELOPER_STALE_BUILDS) answers the first question without
+# asking, and never builds a never-built variant; without a terminal,
+# prompt acts as skip. Builds run after the site's lint checks
+# (_variant_rebuilds), so their results come first; the variant phpstan runs
+# follow them, with their summary lines after the site PHPStan line.
+#
+# A "no" to the never-built question is remembered for each of its variants
+# for VARIANT_DECLINE_DAYS days (Decisions: so a module opted in by upstream's
+# default isn't asked on every run), in <volume>/<module>/.<variant>.declined
+# (the epoch of the answer). Until then the variant isn't asked about, and a
+# note before the checks and its summary lines say how to build it. A
+# variant named in --variants is asked about anyway. Building it ("y", or
+# 'ddev variants build') makes the record irrelevant; "y" also removes it.
+
+# Whether checks runs <tool> against variant builds (drupal-cms: the Drupal
+# CMS job).
+_variant_runs_tool() {
+  case "${1}" in phpstan | phpunit | drupal-cms) return 0 ;; esac
+  return 1
+}
+
+# What this run does with each variant's build, set by _variant_prompt:
+#   rebuild, build  built after the site's lint checks, then run
+#   use             the stale build runs, labelled "(stale build)"
+#   skip            listed as not run; VARIANT_SKIP_WHY says why
+# Unset: as its status says (fresh runs; the others are `-` lines).
+declare -A VARIANT_ACTION=()
+VARIANT_SKIP_WHY=""
+# Never-built variants not asked about because of an earlier "no": the date
+# they are asked about again (YYYY-MM-DD).
+declare -A VARIANT_DECLINED=()
+VARIANT_DECLINE_DAYS=7
+
+# The file that records a "no" for <variant>'s build of this module.
+_variant_declined_file() {
+  printf '%s/.%s.declined' "$(dirname "${VARIANT_DIR[${1}]}")" "${1}"
+}
+
+# Whether a "no" for <variant> is under VARIANT_DECLINE_DAYS days old; sets
+# VARIANT_DECLINED[<variant>] to the day it is asked about again.
+_variant_declined() {
+  local file at now
+  file="$(_variant_declined_file "${1}")"
+  [ -f "${file}" ] || return 1
+  at="$(head -n 1 "${file}" 2>/dev/null)"
+  [[ "${at}" =~ ^[0-9]+$ ]] || return 1
+  now="$(date +%s)"
+  [ $((now - at)) -lt $((VARIANT_DECLINE_DAYS * 86400)) ] || return 1
+  VARIANT_DECLINED["${1}"]="$(date -d "@$((at + VARIANT_DECLINE_DAYS * 86400))" +%Y-%m-%d)"
+}
+
+# The variants checks would run, in main.yml's order, as "<variant>\x1f<label>"
+# lines: opted in (or named in --variants), a job checks runs with no reason
+# not to, and a module to build for.
+_variants_wanted() {
+  local entry v tool job label note php
+  local -A seen=()
+  [ "${VARIANTS}" != "0" ] && [ -z "${VARIANT_NO_MODULE}" ] || return 0
+  for entry in "${variant_jobs[@]}"; do
+    IFS=$'\x1f' read -r v tool job label note php <<< "${entry}"
+    [ -z "${note}" ] && _variant_runs_tool "${tool}" || continue
+    [ -z "${seen[${v}]:-}" ] || continue
+    seen["${v}"]=1
+    printf '%s\x1f%s\n' "${v}" "${label}"
+  done
+}
+
+_variant_prompt() {
+  local v label line answer file mode="${STALE_BUILDS}" build_missing=0 declined_no=0
+  local -a stale=() missing=() todo=() declined=()
+  local -A labels=()
+  while IFS=$'\x1f' read -r v label; do
+    labels["${v}"]="${label}"
+    case "${VARIANT_STATUS[${v}]:-not-built}" in
+      stale) stale+=("${v}") ;;
+      not-built)
+        if [ -z "${VARIANTS_NAMED[${v}]:-}" ] && _variant_declined "${v}"; then
+          declined+=("${v}")
+        else
+          missing+=("${v}")
+        fi
+        ;;
+    esac
+  done < <(_variants_wanted)
+  if [ "${#declined[@]}" -gt 0 ]; then
+    printf "Not built, as answered; not asked about until the date given: %s\n" \
+      "$(for v in "${declined[@]}"; do printf '%s (%s), ' "${labels[${v}]}" "${VARIANT_DECLINED[${v}]}"; done | sed 's/, $//')"
+    printf "  To run them now: 'ddev variants build %s', then 'ddev checks' again (or 'ddev checks --variants=%s' to be asked).\n" \
+      "$(printf '%s ' "${declined[@]}" | sed 's/ $//' | sed "s/ /' and 'ddev variants build /g")" \
+      "$(printf '%s,' "${declined[@]}" | sed 's/,$//')"
+  fi
+  [ "${#stale[@]}" -gt 0 ] || [ "${#missing[@]}" -gt 0 ] || return 0
+
+  if [ "${mode}" != "prompt" ]; then
+    VARIANT_SKIP_WHY="${STALE_BUILDS_FROM}"
+  elif [ ! -t 0 ]; then
+    mode=skip
+    VARIANT_SKIP_WHY="no terminal to ask on; --stale-builds=rebuild or --stale-builds=use runs it"
+  else
+    # The prompt goes to stderr, so it shows even when stdout is redirected.
+    {
+      printf "\n── %s ─────────────────────────────────────────────\n" "CI variant builds"
+      [ "${#stale[@]}" -eq 0 ] || printf 'Stale builds:\n'
+      for v in "${stale[@]}"; do
+        printf '  %s  (%s)\n' "$(_variant_label "${v}")" "${VARIANT_REASON[${v}]}"
+      done
+    } >&2
+    if [ "${#stale[@]}" -gt 0 ]; then
+      while :; do
+        printf '[R]ebuild and run (default) / [u]se stale / [s]kip: ' >&2
+        if ! read -r answer; then
+          printf '\n' >&2
+          mode=skip
+          VARIANT_SKIP_WHY="no answer"
+          break
+        fi
+        case "${answer,,}" in
+          "" | r | rebuild) mode=rebuild; break ;;
+          u | use)          mode=use; break ;;
+          s | skip)         mode=skip; VARIANT_SKIP_WHY="as answered"; break ;;
+        esac
+        printf 'Answer r, u or s.\n' >&2
+      done
+    fi
+    if [ "${#missing[@]}" -gt 0 ]; then
+      {
+        printf 'Never built:\n'
+        for v in "${missing[@]}"; do
+          # Say why one your file doesn't opt into is asked about (next
+          # minor is on by default while it has a beta or rc).
+          if [ -z "${VARIANTS_NAMED[${v}]:-}" ] && ddev_module_developer_ci_versions_opt_in_is_default "${v}"; then
+            printf "  %s  (opted in by the templates' default, not by your .gitlab-ci.yml)\n" "${labels[${v}]}"
+          else
+            printf '  %s\n' "${labels[${v}]}"
+          fi
+        done
+        printf 'Build and run them? [y/N]: '
+      } >&2
+      if read -r answer; then
+        case "${answer,,}" in
+          y | yes) build_missing=1 ;;
+          *) declined_no=1 ;;
+        esac
+      else
+        printf '\n' >&2
+      fi
+      # A record that can't be written (the volume isn't writable) just
+      # means being asked again next time.
+      for v in "${missing[@]}"; do
+        file="$(_variant_declined_file "${v}")"
+        if [ "${build_missing}" = "1" ]; then
+          rm -f "${file}"
+        elif [ "${declined_no}" = "1" ] && mkdir -p "$(dirname "${file}")" 2>/dev/null &&
+          date +%s 2>/dev/null >"${file}"; then
+          VARIANT_DECLINED["${v}"]="$(date -d "+${VARIANT_DECLINE_DAYS} days" +%Y-%m-%d)"
+        fi
+      done
+      if [ "${declined_no}" = "1" ] && [ "${#VARIANT_DECLINED[@]}" -gt 0 ]; then
+        printf "Not asked again for %s days. 'ddev variants build <variant>' builds one; the next 'ddev checks' runs it.\n" "${VARIANT_DECLINE_DAYS}" >&2
+      fi
+    fi
+  fi
+
+  for v in "${stale[@]}"; do
+    VARIANT_ACTION["${v}"]="${mode}"
+  done
+  if [ "${build_missing}" = "1" ]; then
+    for v in "${missing[@]}"; do
+      VARIANT_ACTION["${v}"]="build"
+    done
+  fi
+  # In the order _variant_rebuilds builds them.
+  while IFS=$'\x1f' read -r v label; do
+    case "${VARIANT_ACTION[${v}]:-}" in rebuild | build) todo+=("$(_variant_label "${v}")") ;; esac
+  done < <(_variants_wanted)
+  if [ "${#todo[@]}" -gt 0 ]; then
+    printf "Variant builds after the lint checks: %s\n" "$(printf '%s, ' "${todo[@]}" | sed 's/, $//')"
+  fi
+}
+
+# Build each variant _variant_prompt marked rebuild or build, in main.yml's
+# order, and update its VARIANT_* state. A build that fails leaves its
+# variant `failed`, a `-` line with the reason; it doesn't change the exit
+# code.
+_variant_rebuilds() {
+  local v label build_yml
+  local -a todo=()
+  while IFS=$'\x1f' read -r v label; do
+    case "${VARIANT_ACTION[${v}]:-}" in rebuild | build) todo+=("${v}") ;; esac
+  done < <(_variants_wanted)
+  [ "${#todo[@]}" -gt 0 ] || return 0
+  build_yml="$(ddev_module_developer_find_ci_yml "${VARIANT_ROOT}")"
+  [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${build_yml}"
+  ddev_module_developer_variants_project "${VARIANT_ROOT}"
+  for v in "${todo[@]}"; do
+    printf "\n── %s ─────────────────────────────────────────────\n" "Build $(_variant_label "${v}")"
+    _quiet_build "${VARIANT_ROOT}" "${v}"
+    unset "VARIANT_FAILED_ERROR[${v}]"
+    if [ -n "${QB_FAILED}" ]; then
+      VARIANT_STATUS["${v}"]="failed"
+      VARIANT_REASON["${v}"]="${QB_FAILED}"
+    else
+      VARIANT_STATUS["${v}"]="fresh"
+      VARIANT_REASON["${v}"]=""
+      VARIANT_INSTALLED["${v}"]="${QB_INSTALLED}"
+      VARIANT_DIR["${v}"]="${QB_DIR}"
+    fi
+  done
+  [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${CI_YML}"
 }
 
 # ---------------------------------------------------------------------------
@@ -85,41 +685,602 @@ skip_count=0
 results=()
 
 # ---------------------------------------------------------------------------
-# run_check <label> <allow:0|1> <script> [args...]
+# run_check <label> <allow> <script> [args...]
 #   Runs a command script and records pass / warn (allow_failure) / fail.
+#   <allow> is "0", "1", or "<0|1>:<source>" as printed by _allow_failure.
 # ---------------------------------------------------------------------------
 
+# RUN_ENV holds NAME=value assignments for the script (the build's
+# MODULE_DEVELOPER_DRUPAL_ROOT for the checks --fresh-current routes to it).
+RUN_ENV=()
+# RUN_NOTE, when set, is added to the next recorded line: "(<note>)".
+RUN_NOTE=""
+
 run_check() {
-  local label="${1}" allow="${2}" script="${3}"
+  local label="${1}" allow="${2}" script="${3}" rc=0
   shift 3
   printf "\n── %s ─────────────────────────────────────────────\n" "${label}"
-  if bash "${COMMANDS_DIR}/${script}" "$@"; then
-    results+=("  ✓  ${label}")
+  env "${RUN_ENV[@]}" bash "${COMMANDS_DIR}/${script}" "$@" || rc=$?
+  _record_result "${label}" "${allow}" "${rc}"
+}
+
+# _record_result <label> <allow> <rc> [<why>]
+#   Records a check's result as pass (rc 0), warn (allow_failure) or fail.
+#   <allow> is as for run_check; <why>, for a failure, says what failed.
+_record_result() {
+  local label="${1}" allow="${2%%:*}" source="" rc="${3}" why="${4:-}" note=""
+  case "${2}" in *:*) source="${2#*:}" ;; esac
+  [ -z "${RUN_NOTE}" ] || note="  (${RUN_NOTE})"
+  why="${why:+${why}; }"
+  if [ "${rc}" -eq 0 ]; then
+    results+=("  ✓  ${label}${note}")
     pass=$((pass + 1))
   elif [ "${allow}" = "1" ]; then
-    results+=("  ⚠  ${label}  (warning — allow_failure is set)")
+    case "${source}" in
+      default) results+=("  ⚠  ${label}  (${why}warning — allowed to fail by default, as in CI; --strict makes this ✗)${note}") ;;
+      variant-default) results+=("  ⚠  ${label}  (${why}warning — allowed to fail by default, as in CI)${note}") ;;
+      manual\ *) results+=("  ⚠  ${label}  (${why}warning — allowed to fail: CI's job is manual, _AUTORUN_DRUPAL_CMS is \"${source#manual }\")${note}") ;;
+      job\ *)  results+=("  ⚠  ${label}  (${why}warning — allow_failure: true on the '${source#job }' job)${note}") ;;
+      ?*)      results+=("  ⚠  ${label}  (${why}warning — allow_failure is set: ${source})${note}") ;;
+      *)       results+=("  ⚠  ${label}  (${why}warning — allow_failure is set)${note}") ;;
+    esac
     warn=$((warn + 1))
   else
-    results+=("  ✗  ${label}")
+    if [ "${source}" = "strict" ]; then
+      results+=("  ✗  ${label}  (${why}--strict; CI allows this failure by default)${note}")
+    elif [ -n "${why}" ]; then
+      results+=("  ✗  ${label}  (${why%; })${note}")
+    else
+      results+=("  ✗  ${label}${note}")
+    fi
     fail=$((fail + 1))
   fi
 }
 
 # ---------------------------------------------------------------------------
-# ci_check <label> <SKIP_VAR> <ALLOW_VAR> <script> [args...]
+# ci_check <label> <SKIP_VAR> <job> <ALLOW_VAR> <default:0|1> <script> [args...]
 #   Skips when the SKIP variable is truthy; otherwise delegates to run_check
-#   with the computed allow_failure flag.
+#   with the computed allow_failure flag. <job> is the Drupal GitLab Templates
+#   job name, for reading a job-level `allow_failure:`.
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# _opted_out_of_current <label>
+#   When OPT_IN_TEST_CURRENT opts out of current, records <label> as skipped
+#   and returns 0; otherwise returns 1. For the site phpstan and phpunit only.
+# ---------------------------------------------------------------------------
+
+_opted_out_of_current() {
+  [ -n "${CURRENT_OPT_OUT}" ] || return 1
+  results+=("  -  ${1}  (skipped — ${CURRENT_OPT_OUT})")
+  skip_count=$((skip_count + 1))
+}
+
 ci_check() {
-  local label="${1}" skip_var="${2}" allow_var="${3}" script="${4}"
-  shift 4
+  local label="${1}" skip_var="${2}" job="${3}" allow_var="${4}" default="${5}" script="${6}"
+  shift 6
   if [ "$(_is_skip "${skip_var}")" = "1" ]; then
     results+=("  -  ${label}  (skipped — ${skip_var})")
     skip_count=$((skip_count + 1))
     return
   fi
-  run_check "${label}" "$(_allow_failure "${allow_var}")" "${script}" "$@"
+  run_check "${label}" "$(_allow_failure "${job}" "${allow_var}" "${default}")" "${script}" "$@"
+}
+
+# ---------------------------------------------------------------------------
+# --fresh-current: the current build
+# ---------------------------------------------------------------------------
+#
+# composer-lint (parallel-lint, and composer validate on the generated
+# composer.json), phpstan and phpunit are the checks whose results depend on
+# the PHP and Drupal core versions, and phpcs's on the coder and phpcs
+# versions the composer job installs. With --fresh-current they run against a
+# build of CI's `current` variant (`ddev variants build current`), built here
+# first when it is missing or stale, before any check, as CI's composer job
+# runs first. The other checks stay on the site. The build's output goes to
+# its build.log; only a summary is printed. A build that fails, or can't be
+# made at all (no module, upstream unavailable, no php${V}), makes all four
+# ✗ whatever allow_failure says, as CI's jobs fail without their composer
+# job. No build is attempted when none of the four would run.
+#
+# BUILD_LABEL is the routed checks' label suffix; BUILD_FAILED the reason the
+# build can't be used. With neither set, the four run on the site.
+
+BUILD_DIR=""
+BUILD_LABEL=""
+BUILD_FAILED=""
+BUILD_OUT=""
+trap '[ -z "${BUILD_OUT}" ] || rm -f "${BUILD_OUT}"' EXIT
+
+# _on_build <label>: for a build-routed check, return 1 (having recorded ✗)
+# when the build failed; otherwise 0. The site's checks always return 0.
+_on_build() {
+  case "${1}" in *" (current build"*) ;; *) return 0 ;; esac
+  [ -n "${BUILD_FAILED}" ] || return 0
+  results+=("  ✗  ${1}  (build failed — ${BUILD_FAILED})")
+  fail=$((fail + 1))
+  return 1
+}
+
+# Print the label for a build-routed check: <name> with the build's suffix
+# when --fresh-current is on, else <name>.
+_build_label() {
+  if [ -n "${BUILD_LABEL}" ]; then
+    printf '%s (%s)' "${1}" "${BUILD_LABEL}"
+  elif [ -n "${BUILD_FAILED}" ]; then
+    printf '%s (current build)' "${1}"
+  else
+    printf '%s' "${1}"
+  fi
+}
+
+# _quiet_build <root> <variant>
+#   Build <variant> for the module at <root> when it is missing, failed or
+#   stale (a no-op when it is fresh), with ddev_module_developer_variant_build,
+#   as `ddev variants build` does; after ddev_module_developer_variants_project
+#   and with the module root's .gitlab-ci.yml loaded. The build's output goes
+#   to a temp file (BUILD_OUT, removed by the EXIT trap too) and its own
+#   build.log; only a summary is printed, plus the last 20 lines on failure.
+#   Sets QB_DIR, QB_INSTALLED and QB_PHP when there is a fresh build
+#   afterwards, else QB_FAILED with the reason (and QB_DIR blank).
+_quiet_build() {
+  local root="$1" v="$2" started rc reason
+  QB_DIR="$(ddev_module_developer_variant_dir "${v}")"
+  QB_FAILED="" QB_INSTALLED="" QB_PHP=""
+
+  # Say what is about to happen. The script hashes come from the cache here;
+  # the build itself downloads them and decides.
+  DDEV_MODULE_DEVELOPER_SCRIPTS_DIR="$(ddev_module_developer_ci_versions_scripts_cache_dir)"
+  [ -s "${DDEV_MODULE_DEVELOPER_SCRIPTS_DIR}/expand_composer_json.php" ] || DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
+  ddev_module_developer_variant_status "${root}" "${v}"
+  case "${MDV_STATUS}" in
+    fresh) ;;
+    stale)     printf 'Building %s for %s (stale: %s)…\n' "${v}" "${MDV_PROJECT_NAME}" "${MDV_REASON}" ;;
+    failed)    printf 'Building %s for %s (the last build failed)…\n' "${v}" "${MDV_PROJECT_NAME}" ;;
+    *)         printf 'Building %s for %s (not built yet)…\n' "${v}" "${MDV_PROJECT_NAME}" ;;
+  esac
+  [ "${MDV_STATUS}" = "fresh" ] || printf '  Log: %s/.module-developer/build.log\n' "${QB_DIR}"
+
+  BUILD_OUT="$(mktemp)"
+  started="${SECONDS}"
+  rc=0
+  ddev_module_developer_variant_build "${root}" "${v}" 0 > "${BUILD_OUT}" 2>&1 || rc=$?
+  DDEV_MODULE_DEVELOPER_SCRIPTS_DIR=""
+  ddev_module_developer_variant_status "${root}" "${v}"
+
+  if [ "${rc}" -eq 0 ] && [ "${MDV_STATUS}" = "fresh" ]; then
+    QB_INSTALLED="${MDV_INSTALLED}"
+    QB_PHP="$(jq -r '.inputs.php // ""' "${QB_DIR}/.module-developer/stamp.json" 2>/dev/null)"
+    if grep -q 'is already built and up to date' "${BUILD_OUT}"; then
+      printf '%s for %s is up to date (Drupal %s, PHP %s, built %s ago).\n' "${v}" "${MDV_PROJECT_NAME}" \
+        "${QB_INSTALLED:-?}" "${QB_PHP:-?}" "$(_md_human_age $(( $(date +%s) - ${MDV_TIME:-$(date +%s)} )))"
+    else
+      printf 'Built %s for %s: Drupal %s, PHP %s (%s).\n' "${v}" "${MDV_PROJECT_NAME}" \
+        "${QB_INSTALLED:-?}" "${QB_PHP:-?}" "$(_md_human_age $(( SECONDS - started )))"
+    fi
+  else
+    # The reason: a build that can't start says so in one line; else the
+    # stamp's error; else the last line of output.
+    reason="$(sed -n "s/^Can't build ${v} for [^:]*: //p" "${BUILD_OUT}" | head -1)"
+    case "${rc}:${MDV_STATUS}" in
+      0:stale) [ -n "${reason}" ] || reason="the new build already reads as stale (${MDV_REASON})" ;;
+      *:failed) [ -n "${reason}" ] || reason="${MDV_REASON}" ;;
+    esac
+    [ -n "${reason}" ] || reason="$(grep -v '^[[:space:]]*$' "${BUILD_OUT}" | tail -n 1)"
+    QB_FAILED="${reason:-unknown error}"
+    printf 'Building %s for %s FAILED: %s\n' "${v}" "${MDV_PROJECT_NAME}" "${QB_FAILED}"
+    printf '  Last lines of output:\n'
+    tail -n 20 "${BUILD_OUT}" | sed 's/^/  | /'
+    # A build that couldn't start leaves the previous build's log.
+    if ! grep -q "^Can't build ${v} for " "${BUILD_OUT}" && [ -f "${QB_DIR}/.module-developer/build.log" ]; then
+      printf '  Log: %s/.module-developer/build.log\n' "${QB_DIR}"
+    fi
+    QB_DIR=""
+  fi
+  rm -f "${BUILD_OUT}"
+  BUILD_OUT=""
+}
+
+# Build (or confirm) current for the module at TARGET, and set BUILD_DIR and
+# BUILD_LABEL, or BUILD_FAILED.
+_fresh_current_build() {
+  local root build_yml
+  # shellcheck source=../../module-developer/lib/variants.sh
+  source "${DDEV_MODULE_DEVELOPER_DIR}/lib/variants.sh"
+  printf "\n── %s ─────────────────────────────────────────────\n" "Current build (--fresh-current)"
+  if ! root="$(ddev_module_developer_variants_module_root "${TARGET}")"; then
+    BUILD_FAILED="no module at ${TARGET} (no *.info.yml or recipe.yml)"
+    printf "Can't build current: %s.\n" "${BUILD_FAILED}"
+    return
+  fi
+  # The build reads the module root's .gitlab-ci.yml, as `ddev variants
+  # build` and the tools do; reload the target's afterwards if it differs.
+  build_yml="$(ddev_module_developer_find_ci_yml "${root}")"
+  [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${build_yml}"
+  ddev_module_developer_variants_project "${root}"
+  _quiet_build "${root}" current
+  if [ -n "${QB_FAILED}" ]; then
+    BUILD_FAILED="${QB_FAILED}"
+    BUILD_DIR=""
+  else
+    BUILD_DIR="${QB_DIR}"
+    BUILD_LABEL="current build${QB_INSTALLED:+ · ${QB_INSTALLED}}${QB_PHP:+ · PHP ${QB_PHP}}"
+  fi
+  [ "${build_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${CI_YML}"
+}
+
+# Whether any of the four would run: Composer lint unless SKIP_COMPOSER_LINT;
+# PHP CodeSniffer unless SKIP_PHPCS;
+# phpstan and phpunit unless skipped or opted out of current.
+_fresh_current_needed() {
+  [ "$(_is_skip SKIP_COMPOSER_LINT)" != "1" ] && return 0
+  [ "$(_is_skip SKIP_PHPCS)" != "1" ] && return 0
+  [ -z "${CURRENT_OPT_OUT}" ] || return 1
+  [ "$(_is_skip SKIP_PHPSTAN)" != "1" ] && return 0
+  [ "$(_is_skip SKIP_PHPUNIT)" != "1" ] && [ -z "${NO_TESTS}" ]
+}
+
+# Run <label> <allow> <script> [args…] against the build (RUN_ENV), or
+# record ✗ when the build failed.
+_build_check() {
+  _on_build "${1}" || return 0
+  RUN_ENV=()
+  [ -z "${BUILD_DIR}" ] || RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT="${BUILD_DIR}" MODULE_DEVELOPER_PHP=)
+  run_check "$@"
+  RUN_ENV=()
+}
+
+# Record the `-` line for the test classes a build's phpunit run leaves out
+# (FunctionalJavascript, when no WebDriver answers; see
+# ddev_module_developer_webdriver), with "<suffix>" as the label's build
+# part, for <variant>'s phpunit job. The same count phpunit makes for TARGET.
+# It runs TARGET as given when it is inside a tests/src/<type> directory,
+# and runs everything the module's own phpunit.xml(.dist) says when it has
+# one and CI's phpunit job uses it (_PHPUNIT_CONCURRENT 0). With CI's
+# --types (_RUNTESTS_EXTRA), FunctionalJavascript classes count only when
+# it keeps them. A selection CI's job would refuse gives no line (phpunit
+# failed on it).
+#
+# Usage: _not_run_line <suffix> <variant>
+_not_run_line() {
+  local count="" types="" root yml
+  # Checked here, so the reason is set in this shell, not only in the
+  # command substitution below.
+  ddev_module_developer_webdriver || true
+  root="$(ddev_module_developer_variants_module_root "${TARGET}")"
+  yml="$(ddev_module_developer_find_ci_yml "${root:-${TARGET}}")"
+  ddev_module_developer_ci_phpunit_selection "${yml}" "${2}" || return 0
+  if [ "${MD_PU_CONCURRENT}" != "0" ] || { [ ! -f "${root}/phpunit.xml" ] && [ ! -f "${root}/phpunit.xml.dist" ]; }; then
+    case "/$(realpath -m "${TARGET}")/" in
+      */tests/src/?*) ;;
+      *)
+        if [ "${MD_PU_TYPES_SET}" = "1" ]; then
+          read -r count types <<<"$(ddev_module_developer_tests_not_run "${TARGET}" "${MD_PU_TYPES}")"
+        else
+          read -r count types <<<"$(ddev_module_developer_tests_not_run "${TARGET}")"
+        fi
+        ;;
+    esac
+  fi
+  if [ -n "${count}" ]; then
+    results+=("  -  PHPUnit ${types} (${1})  (not run — ${count} test classes ${DDEV_MODULE_DEVELOPER_WEBDRIVER_WHY}; see TROUBLESHOOTING.md)")
+    skip_count=$((skip_count + 1))
+  fi
+}
+
+# _variant_phpunit_allow <job> <variant>: CI's allow_failure for a variant
+# phpunit job (main.yml @ 293f46e0). `phpunit (max PHP version)`, `(next
+# minor)` and `(next major)` set `allow_failure: true` themselves, so a key on
+# `phpunit:` doesn't reach them; `(previous minor)` and `(previous major)` set
+# none, so `phpunit:`'s key does (they extend it), and the default is false.
+# No variable applies (the deprecated _PHPUNIT_ALLOW_FAILURE alias isn't
+# CI's), nor does --strict.
+_variant_phpunit_allow() {
+  case "${2}" in
+    max-php | next-minor | next-major) _allow_failure "${1}" "" 1 0 "" 0 ;;
+    *)                                 _allow_failure "${1}" "" 0 0 phpunit 0 ;;
+  esac
+}
+
+# _dcms_allow: CI's allow_failure for the `Drupal CMS` job, as a merge-request
+# pipeline sees it (main.yml @ 293f46e0): _AUTORUN_DRUPAL_CMS "all" or "…mr"
+# (REGEX_ALL, REGEX_MR) runs it as `when: always`, so its job-level
+# `allow_failure:` decides, else false; otherwise `.make-job-manual` sets
+# `allow_failure: true`, which beats a job-level key. No variable applies, nor
+# does --strict.
+_dcms_allow() {
+  local autorun
+  autorun="$(ddev_module_developer_ci_versions_var drupal-cms _AUTORUN_DRUPAL_CMS)"
+  case "${autorun,,}" in
+    all | *mr) _allow_failure "Drupal CMS" "" 0 0 "" 0 ;;
+    *)         echo "1:manual ${autorun:-none}" ;;
+  esac
+}
+
+# Builds whose phpunit ran, for the environment warnings' database lines.
+PHPUNIT_BUILDS_RAN=()
+# Each PHPUnit run, as <name>|<php command> (site, current or a variant), for
+# the APCu lines (ddev_module_developer_apcu_lines in init.sh).
+APCU_RUNS=()
+# The PHP a build's PHPUnit runs on: its stamp's, as `variants run` finds it.
+_build_php() {
+  local v
+  v="$(jq -r '.inputs.php // ""' "$1/.module-developer/stamp.json" 2>/dev/null)"
+  [ -z "${v}" ] || command -v "php${v}" 2>/dev/null
+}
+# phpunit runs whose FunctionalJavascript tests used the WebDriver, as
+# <name>|<variant>|<core>, for the environment warnings' browser line.
+BROWSER_RUNS=()
+
+# Record a phpunit run in BROWSER_RUNS (<name> "site" or the build's variant,
+# <web dir> the codebase's docroot) when its FunctionalJavascript tests used
+# the WebDriver: one answers, and TARGET has FunctionalJavascript test
+# classes that CI's --types (_RUNTESTS_EXTRA, for <variant>'s job) keeps.
+#
+# Usage: _browser_run <name> <variant> <web dir>
+_browser_run() {
+  local root yml
+  ddev_module_developer_webdriver || return 0
+  root="$(ddev_module_developer_module_root "${TARGET}")"
+  yml="$(ddev_module_developer_find_ci_yml "${root:-${TARGET}}")"
+  ddev_module_developer_ci_phpunit_selection "${yml}" "${2}" || return 0
+  if [ "${MD_PU_TYPES_SET}" = "1" ] && [[ " ${MD_PU_TYPES} " != *" FunctionalJavascript "* ]]; then
+    return 0
+  fi
+  [ "$(ddev_module_developer_test_count "${TARGET}" js)" -gt 0 ] || return 0
+  BROWSER_RUNS+=("${1}|${2}|$(ddev_module_developer_core_version "${3}")")
+}
+
+# Around a phpunit run: _webdriver_watch before checks whether the configured
+# WebDriver answers (cached for the process); _webdriver_watch <label> after
+# records a `-` line, uncounted, when it answered before and no longer does
+# (the Selenium container was OOM-killed or stopped during <label>). The
+# cached check is reset then, so later runs say it isn't answering.
+_webdriver_watch() {
+  if [ "$#" -eq 0 ]; then
+    [ -z "${MINK_DRIVER_ARGS_WEBDRIVER:-}" ] || ddev_module_developer_webdriver || true
+  elif ddev_module_developer_webdriver_gone; then
+    results+=("  -  The WebDriver stopped answering during ${1}  (${DDEV_MODULE_DEVELOPER_WEBDRIVER_URL}; FunctionalJavascript tests may have failed for that reason; see TROUBLESHOOTING.md, \"FunctionalJavascript tests crash or crawl\")")
+  fi
+}
+
+# Print a build's docroot, from its stamp.
+_build_web() {
+  printf '%s/%s' "${1}" "$(jq -r '.inputs.web_root // "web"' "${1}/.module-developer/stamp.json" 2>/dev/null || echo web)"
+}
+# The hard failures before the variant PHPUnit runs: like the site's
+# PHPUnit, they don't run after one (a check of this add-on's, not CI's).
+VARIANT_PHPUNIT_GATE=0
+
+# ---------------------------------------------------------------------------
+# _variant_jobs <tool>
+#   Records the line for each variant job of <tool> (phpstan, phpunit): a
+#   variant job runs against the variant's build when it is fresh (or a
+#   stale one is used), through run_check with the build as
+#   MODULE_DEVELOPER_DRUPAL_ROOT, as `ddev variants run <variant> <tool>`
+#   does. Its allow_failure is CI's for that job (`phpstan (next minor)`
+#   extends `phpstan`; see _variant_phpunit_allow for phpunit), and --strict
+#   doesn't apply. A phpunit run is followed by the line for the test
+#   classes it leaves out, and is skipped after a hard failure, as the
+#   site's is. Everything else is a `-` line with the reason, not counted.
+# ---------------------------------------------------------------------------
+
+_variant_jobs() {
+  local want="${1}" entry v tool job label note php tool_label status installed suffix
+  for entry in "${variant_jobs[@]}"; do
+    IFS=$'\x1f' read -r v tool job label note php <<< "${entry}"
+    [ "${tool}" = "${want}" ] || continue
+    case "${tool}" in
+      phpstan) tool_label="PHPStan" ;;
+      phpunit) tool_label="PHPUnit" ;;
+      drupal-cms) tool_label="" ;;
+    esac
+    suffix=""
+    if [ -z "${note}" ]; then
+      if [ "${VARIANTS}" = "0" ]; then
+        note="not run — ${VARIANTS_OFF}"
+      elif [ -n "${VARIANT_NO_MODULE}" ]; then
+        note="not run — ${VARIANT_NO_MODULE}"
+      else
+        status="${VARIANT_STATUS[${v}]:-not-built}"
+        if [ "${status}" = "stale" ]; then
+          case "${VARIANT_ACTION[${v}]:-}" in
+            use)  suffix=" (stale build)" ;;
+            skip) note="stale build — ${VARIANT_REASON[${v}]}; skipped — ${VARIANT_SKIP_WHY}" ;;
+            *)    note="stale build — ${VARIANT_REASON[${v}]}; 'ddev variants build ${v}' rebuilds it" ;;
+          esac
+        fi
+        case "${status}" in
+          fresh | stale) ;;
+          failed)
+            # A drupal-cms build that failed in a composer step is CI's job
+            # failing, so it counts; one that couldn't start doesn't.
+            if [ "${tool}" = "drupal-cms" ] && _dcms_failed_counts "${v}"; then
+              _dcms_failed_line "${label}" "${VARIANT_REASON[${v}]}"
+              continue
+            fi
+            note="build failed${VARIANT_REASON[${v}]:+ — ${VARIANT_REASON[${v}]}}; see 'ddev variants list'"
+            ;;
+          building) note="being built right now" ;;
+          *)
+            note="not built"
+            [ -z "${VARIANT_DECLINED[${v}]:-}" ] || note="not built, as answered; 'ddev variants build ${v}' builds it; asked again from ${VARIANT_DECLINED[${v}]}"
+            ;;
+        esac
+      fi
+    fi
+    if [ -n "${note}" ]; then
+      if [ "${tool}" = "drupal-cms" ]; then
+        results+=("  -  ${label}  (${note})")
+      else
+        results+=("  -  ${tool_label} (${label})  (${note})")
+      fi
+      continue
+    fi
+    if [ "${tool}" = "drupal-cms" ]; then
+      if [ -n "${VARIANT_FAILED_ERROR[${v}]:-}" ]; then
+        # "Use stale" on a failed build: its failure is the result.
+        _dcms_failed_line "${label}" "${VARIANT_FAILED_ERROR[${v}]}"
+      else
+        _dcms_job "${v}" "${suffix}"
+      fi
+      continue
+    fi
+    # The label names the core version that is installed in the build, and
+    # the PHP it was built for (a stale build's may differ from CI's now).
+    installed="${VARIANT_INSTALLED[${v}]}"
+    if [ -n "${suffix}" ]; then
+      php="$(jq -r '.inputs.php // ""' "${VARIANT_DIR[${v}]}/.module-developer/stamp.json" 2>/dev/null)"
+    fi
+    label="$(_variant_label "${v}")${installed:+ · ${installed}}${php:+ · PHP ${php}}"
+    if [ "${tool}" = "phpunit" ] && [ "${VARIANT_PHPUNIT_GATE}" -gt 0 ]; then
+      results+=("  -  ${tool_label} (${label})${suffix}  (skipped — preceding checks failed)")
+      skip_count=$((skip_count + 1))
+      continue
+    fi
+    RUN_ENV=(MODULE_DEVELOPER_DRUPAL_ROOT="${VARIANT_DIR[${v}]}" MODULE_DEVELOPER_PHP=)
+    case "${tool}" in
+      phpstan)
+        run_check "${tool_label} (${label})${suffix}" "$(_allow_failure "${job}" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0)" phpstan "${TARGET}"
+        ;;
+      phpunit)
+        _webdriver_watch
+        run_check "${tool_label} (${label})${suffix}" "$(_variant_phpunit_allow "${job}" "${v}")" phpunit "${TARGET}"
+        PHPUNIT_BUILDS_RAN+=("${v}")
+        APCU_RUNS+=("${v}|$(_build_php "${VARIANT_DIR[${v}]}")")
+        _browser_run "${v}" "${v}" "$(_build_web "${VARIANT_DIR[${v}]}")"
+        _not_run_line "$(_variant_label "${v}")" "${v}"
+        _webdriver_watch "${tool_label} (${label})"
+        ;;
+    esac
+    RUN_ENV=()
+  done
+}
+
+# ---------------------------------------------------------------------------
+# _unrunnable_variant_lines
+#   Prints one environment line per opted-in variant whose jobs CI runs but
+#   the web container can't, because it has no php${V} (the entry's note is
+#   "PHP X not in image"): the jobs, and which of them fail the pipeline by
+#   CI's allow_failure (phpunit (previous major), for one). Their result
+#   lines stay `-` and don't count (Decisions: "A variant can't be built or
+#   run"); this line is how the run says CI may still fail. Variants only
+#   named in --variants aren't CI's, and jobs CI skips (SKIP_*, a blank
+#   CORE_*) have other notes, so neither is included.
+# ---------------------------------------------------------------------------
+
+_unrunnable_variant_lines() {
+  local entry v tool job label note php allow jobs hard they them
+  local -a order=()
+  local -A v_jobs=() v_hard=() v_php=()
+  for entry in "${variant_jobs[@]}"; do
+    IFS=$'\x1f' read -r v tool job label note php <<< "${entry}"
+    [[ "${note}" == "PHP "*" not in image" ]] || continue
+    case " ${variants_not_opted[*]} " in *" ${v} "*) continue ;; esac
+    case "${tool}" in
+      phpstan)    allow="$(_allow_failure "${job}" _PHPSTAN_ALLOW_FAILURE 1 1 phpstan 0)" ;;
+      phpunit)    allow="$(_variant_phpunit_allow "${job}" "${v}")" ;;
+      drupal-cms) allow="$(_dcms_allow)" ;;
+      *)          continue ;;
+    esac
+    [ -n "${v_jobs[${v}]+x}" ] || order+=("${v}")
+    v_jobs["${v}"]+="${v_jobs[${v}]:+|}${job}"
+    [ "${allow%%:*}" = "1" ] || v_hard["${v}"]+="${v_hard[${v}]:+|}${job}"
+    v_php["${v}"]="${php}"
+  done
+  for v in "${order[@]}"; do
+    jobs="$(_and_list "${v_jobs[${v}]}")"
+    case "${v_jobs[${v}]}" in
+      *"|"*) they="they don't"; them="them" ;;
+      *)     they="it doesn't";  them="it" ;;
+    esac
+    if [ -n "${v_hard[${v}]:-}" ]; then
+      hard="a failure in $(_and_list "${v_hard[${v}]}") fails the pipeline"
+    else
+      hard="CI allows ${them} to fail"
+    fi
+    echo "  ⚠  CI runs ${jobs} on PHP ${v_php[${v}]}, which the web container doesn't have, so ${they} run here; ${hard} (see \"A variant needs a PHP version the web container doesn't have\" in TROUBLESHOOTING.md)"
+  done
+}
+
+# _and_list "a|b|c" prints "a, b and c".
+_and_list() {
+  local -a items
+  local out="" i
+  IFS='|' read -r -a items <<< "${1}"
+  for i in "${!items[@]}"; do
+    if [ "${i}" -eq 0 ]; then
+      out="${items[i]}"
+    elif [ "${i}" -eq $(( ${#items[@]} - 1 )) ]; then
+      out+=" and ${items[i]}"
+    else
+      out+=", ${items[i]}"
+    fi
+  done
+  printf '%s\n' "${out}"
+}
+
+# The Drupal CMS job against the drupal-cms build (from _variant_jobs).
+
+# Add the drupal_cms release the drupal-cms build recorded (built or failed;
+# not an unresolved `~` value) to its entry's label, after "Drupal CMS", so
+# every line about the build names the release it was made with. A
+# never-built job has none.
+_dcms_entry_label() {
+  local i v tool job label note php ref
+  for i in "${!variant_jobs[@]}"; do
+    IFS=$'\x1f' read -r v tool job label note php <<< "${variant_jobs[${i}]}"
+    [ "${tool}" = "drupal-cms" ] || continue
+    ref="$(jq -r '.drupal_cms_ref // "" | select(startswith("~") | not)' \
+      "${VARIANT_DIR[${v}]:-/nonexistent}/.module-developer/stamp.json" 2>/dev/null)"
+    [ -n "${ref}" ] || return 0
+    label="Drupal CMS · drupal_cms ${ref}${label#Drupal CMS}"
+    variant_jobs[i]="${v}"$'\x1f'"${tool}"$'\x1f'"${job}"$'\x1f'"${label}"$'\x1f'"${note}"$'\x1f'"${php}"
+  done
+}
+
+# Whether the drupal-cms build of <v> failed in one of CI's steps (not in the
+# preflight, nor interrupted), so its failure is the job's result.
+_dcms_failed_counts() {
+  local step
+  step="$(jq -r '.failed_step // ""' "${VARIANT_DIR[${1}]}/.module-developer/stamp.json" 2>/dev/null)"
+  case "${step}" in "" | preflight | interrupted) return 1 ;; esac
+}
+
+# Record a failed drupal-cms build as the job's result, by its allow_failure
+# (skipped after a hard failure, as the job run is).
+_dcms_failed_line() {
+  local label="${1}" reason="${2}"
+  if [ "${VARIANT_PHPUNIT_GATE}" -gt 0 ]; then
+    results+=("  -  ${label}  (skipped — preceding checks failed)")
+    skip_count=$((skip_count + 1))
+    return
+  fi
+  RUN_NOTE="${DCMS_NOTE}"
+  _record_result "${label}" "$(_dcms_allow)" 1 "build failed — ${reason}; 'ddev variants build drupal-cms' retries it"
+  RUN_NOTE=""
+}
+
+# Run the Drupal CMS job's checks against <v>'s build (`ddev variants run
+# drupal-cms`), labelled with what the build installed. <suffix> is
+# " (stale build)" for a stale build that is used.
+_dcms_job() {
+  local v="${1}" suffix="${2}" stamp label template version installed php dcms
+  stamp="${VARIANT_DIR[${v}]}/.module-developer/stamp.json"
+  dcms="$(jq -r '.drupal_cms_ref // "" | select(startswith("~") | not)' "${stamp}" 2>/dev/null)"
+  template="$(jq -r '.inputs.template // ""' "${stamp}" 2>/dev/null)"
+  version="$(jq -r '.installed_template // ""' "${stamp}" 2>/dev/null)"
+  installed="$(jq -r '.installed_core // ""' "${stamp}" 2>/dev/null)"
+  php="$(jq -r '.inputs.php // ""' "${stamp}" 2>/dev/null)"
+  label="Drupal CMS (${dcms:+drupal_cms ${dcms} · }${template##*/}${version:+ ${version}}${installed:+ · Drupal ${installed}}${php:+ · PHP ${php}})${suffix}"
+  if [ "${VARIANT_PHPUNIT_GATE}" -gt 0 ]; then
+    results+=("  -  ${label}  (skipped — preceding checks failed)")
+    skip_count=$((skip_count + 1))
+    return
+  fi
+  RUN_NOTE="${DCMS_NOTE}"
+  run_check "${label}" "$(_dcms_allow)" variants run drupal-cms "${TARGET}"
+  RUN_NOTE=""
 }
 
 # ---------------------------------------------------------------------------
@@ -127,24 +1288,82 @@ ci_check() {
 # ---------------------------------------------------------------------------
 
 printf "Running Drupal GitLab CI checks on: %s\n" "${TARGET}"
+if [ -n "${CI_YML}" ]; then
+  printf "CI settings from: %s\n" "${CI_YML#"${DDEV_APPROOT}"/}"
+else
+  printf "CI settings from: (no .gitlab-ci.yml found)\n"
+fi
+if [ "${STRICT}" = "1" ]; then
+  printf "Strict mode: failures CI allows only by default are reported as ✗\n"
+fi
+# Say where the variant versions came from only when they're stale because
+# the download failed, and only when there are variant lines to qualify.
+if [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "offline-cache" ] && [ "${#variant_jobs[@]}" -gt 0 ]; then
+  _v_source="$(ddev_module_developer_ci_versions_source)"
+  printf "CI variant versions: %s\n" "${_v_source%%; *}"
+fi
+# _PHPUNIT_ALLOW_FAILURE has no counterpart in the Drupal GitLab Templates.
+if [ -n "$(_ci_job_var phpunit "" _PHPUNIT_ALLOW_FAILURE)" ]; then
+  printf "Deprecated: _PHPUNIT_ALLOW_FAILURE is not a Drupal GitLab CI variable. Set 'allow_failure: true' on the 'phpunit:' job in .gitlab-ci.yml instead.\n"
+fi
+if [ "${#variants_not_opted[@]}" -gt 0 ]; then
+  printf "Variants named in --variants but not opted into in .gitlab-ci.yml (CI doesn't run them): %s\n" \
+    "$(printf '%s, ' "${variants_not_opted[@]}" | sed 's/, $//')"
+fi
+_variant_builds
+_dcms_entry_label
+_variant_prompt
+if [ "${FRESH_CURRENT}" = "1" ]; then
+  if _fresh_current_needed; then
+    _fresh_current_build
+  else
+    printf "Fresh current: not built, since Composer lint, PHP CodeSniffer, PHPStan and PHPUnit are all skipped.\n"
+  fi
+fi
+LINT_LABEL="$(_build_label "Composer lint")"
+PHPCS_LABEL="$(_build_label "PHP CodeSniffer")"
+PHPSTAN_LABEL="$(_build_label "PHPStan")"
+PHPUNIT_LABEL="$(_build_label "PHPUnit")"
 
-# PHP Lint — skip gracefully when parallel-lint is not installed. The binary
-# is installed at container build time; an older image may not have it yet.
+# Composer lint — CI's composer-lint job: composer validate (the generated
+# composer.json against a build, and the module's own), then parallel-lint.
+# parallel-lint is installed at container build time; an older image may not
+# have it yet, and then only the validation runs, which the line says.
 if [ "$(_is_skip "SKIP_COMPOSER_LINT")" = "1" ]; then
-  results+=("  -  PHP Lint  (skipped — SKIP_COMPOSER_LINT)")
-  skip_count=$((skip_count + 1))
-elif ! command -v parallel-lint >/dev/null 2>&1 && \
-     [ ! -x "${DDEV_APPROOT}/vendor/bin/parallel-lint" ]; then
-  results+=("  -  PHP Lint  (skipped — parallel-lint not installed; run 'ddev restart')")
+  results+=("  -  Composer lint  (skipped — SKIP_COMPOSER_LINT)")
   skip_count=$((skip_count + 1))
 else
-  run_check "PHP Lint" "$(_allow_failure _COMPOSER_LINT_ALLOW_FAILURE)" parallel-lint "${TARGET}"
+  if [ "${LINT_LABEL}" = "Composer lint" ] && ! command -v parallel-lint >/dev/null 2>&1 && \
+     [ ! -x "${DDEV_APPROOT}/vendor/bin/parallel-lint" ]; then
+    RUN_NOTE="parallel-lint not installed, so PHP syntax wasn't checked; run 'ddev restart'"
+  fi
+  _build_check "${LINT_LABEL}" "$(_allow_failure composer-lint _COMPOSER_LINT_ALLOW_FAILURE 0)" composer-lint "${TARGET}"
+  RUN_NOTE=""
 fi
-ci_check "PHP CodeSniffer" SKIP_PHPCS          _PHPCS_ALLOW_FAILURE          phpcs          "${TARGET}"
-ci_check "PHPStan"         SKIP_PHPSTAN        _PHPSTAN_ALLOW_FAILURE        phpstan        "${TARGET}"
-ci_check "ESLint"          SKIP_ESLINT         _ESLINT_ALLOW_FAILURE         eslint         "${TARGET}"
-ci_check "Stylelint"       SKIP_STYLELINT      _STYLELINT_ALLOW_FAILURE      stylelint      "${TARGET}/**/*.css"
-ci_check "CSpell"          SKIP_CSPELL         _CSPELL_ALLOW_FAILURE         cspell         "${TARGET}"
+# Job names and defaults follow includes/include.drupalci.main.yml in Drupal
+# GitLab Templates: phpcs, phpstan (via .phpstan-base), eslint, stylelint and
+# cspell have job-level `allow_failure: true`; composer-lint has none.
+#        label             skip variable   job        allow variable            default script
+if [ "$(_is_skip SKIP_PHPCS)" = "1" ]; then
+  results+=("  -  PHP CodeSniffer  (skipped — SKIP_PHPCS)")
+  skip_count=$((skip_count + 1))
+else
+  _build_check "${PHPCS_LABEL}" "$(_allow_failure phpcs _PHPCS_ALLOW_FAILURE 1)" phpcs "${TARGET}"
+fi
+if _opted_out_of_current "PHPStan"; then
+  :
+elif [ "$(_is_skip SKIP_PHPSTAN)" = "1" ]; then
+  results+=("  -  PHPStan  (skipped — SKIP_PHPSTAN)")
+  skip_count=$((skip_count + 1))
+else
+  _build_check "${PHPSTAN_LABEL}" "$(_allow_failure phpstan _PHPSTAN_ALLOW_FAILURE 1)" phpstan "${TARGET}"
+fi
+# The variant phpstan lines go here in the summary; they run after the lint
+# checks and any variant builds.
+VARIANT_PHPSTAN_AT="${#results[@]}"
+ci_check "ESLint"         SKIP_ESLINT     eslint     _ESLINT_ALLOW_FAILURE     1       eslint    "${TARGET}"
+ci_check "Stylelint"       SKIP_STYLELINT  stylelint  _STYLELINT_ALLOW_FAILURE  1       stylelint "${TARGET}/**/*.css"
+ci_check "CSpell"          SKIP_CSPELL     cspell     _CSPELL_ALLOW_FAILURE     1       cspell    "${TARGET}"
 
 # ---------------------------------------------------------------------------
 # Phase 2: Bonus checks — not part of Drupal GitLab CI, enabled via --bonus
@@ -156,6 +1375,19 @@ if [ "${BONUS}" = "1" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Variant builds asked for, then the variant phpstan jobs. Their results count
+# before PHPUnit's gate, as before; their summary lines are put back after
+# the site PHPStan line.
+# ---------------------------------------------------------------------------
+
+_variant_rebuilds
+_site_results=("${results[@]}")
+results=()
+_variant_jobs phpstan
+results=("${_site_results[@]:0:${VARIANT_PHPSTAN_AT}}" "${results[@]}" "${_site_results[@]:${VARIANT_PHPSTAN_AT}}")
+unset _site_results
+
+# ---------------------------------------------------------------------------
 # Phase 3: PHPUnit — runs only when all preceding hard failures are zero.
 # Automatically skipped when the Drupal test bootstrap is absent (i.e. the
 # project has not run `ddev composer require --dev drupal/core-dev`).
@@ -164,17 +1396,113 @@ fi
 BOOTSTRAP="${DDEV_APPROOT}/${DDEV_DOCROOT:-web}/core/tests/bootstrap.php"
 MINK_DIR="${DDEV_APPROOT}/vendor/behat/mink"
 
-if [ "$(_is_skip SKIP_PHPUNIT)" = "1" ]; then
+if _opted_out_of_current "PHPUnit"; then
+  :
+elif [ "$(_is_skip SKIP_PHPUNIT)" = "1" ]; then
   results+=("  -  PHPUnit  (skipped — SKIP_PHPUNIT)")
   skip_count=$((skip_count + 1))
+elif [ -n "${NO_TESTS}" ]; then
+  results+=("  -  PHPUnit  (${NO_TESTS})")
+  skip_count=$((skip_count + 1))
+elif [ -n "${BUILD_FAILED}" ]; then
+  _on_build "${PHPUNIT_LABEL}"
 elif [ "${fail}" -gt 0 ]; then
   results+=("  -  PHPUnit  (skipped — preceding checks failed)")
+  skip_count=$((skip_count + 1))
+elif [ -n "${BUILD_DIR}" ]; then
+  # The build's own bootstrap and mink are checked by phpunit's build branch.
+  _webdriver_watch
+  _build_check "${PHPUNIT_LABEL}" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
+  PHPUNIT_BUILDS_RAN+=(current)
+  APCU_RUNS+=("current|$(_build_php "${BUILD_DIR}")")
+  _browser_run current current "$(_build_web "${BUILD_DIR}")"
+  _not_run_line "current build" current
+  _webdriver_watch "${PHPUNIT_LABEL}"
+elif [ ! -f "${BOOTSTRAP}" ] && ddev_module_developer_core_tests_from_dist; then
+  results+=("  -  PHPUnit  (skipped — core/tests missing: drupal/core was installed from dist; run 'ddev phpunit' for how to fix)")
   skip_count=$((skip_count + 1))
 elif [ ! -f "${BOOTSTRAP}" ] || [ ! -d "${MINK_DIR}" ]; then
   results+=("  -  PHPUnit  (skipped — Drupal test bootstrap not installed)")
   skip_count=$((skip_count + 1))
 else
-  run_check "PHPUnit" "$(_allow_failure _PHPUNIT_ALLOW_FAILURE)" phpunit "${TARGET}"
+  # phpunit isn't a validate job, so _ALL_VALIDATE_ALLOW_FAILURE doesn't apply
+  # (as in CI). The deprecated _PHPUNIT_ALLOW_FAILURE alias still beats the
+  # job-level key; the template default is a hard failure.
+  _webdriver_watch
+  run_check "PHPUnit" "$(_allow_failure phpunit _PHPUNIT_ALLOW_FAILURE 0 0)" phpunit "${TARGET}"
+  # The PHP phpunit runs on: MODULE_DEVELOPER_PHP's, else its shebang's php.
+  _site_php=php
+  [ -z "${MODULE_DEVELOPER_PHP:-}" ] || _site_php="$(ddev_module_developer_php_cmd "${MODULE_DEVELOPER_PHP}" 2>/dev/null)"
+  APCU_RUNS+=("site|${_site_php}")
+  _browser_run site current "${DDEV_APPROOT}/${DDEV_DOCROOT:-web}"
+  _webdriver_watch "PHPUnit"
+fi
+VARIANT_PHPUNIT_GATE="${fail}"
+_variant_jobs phpunit
+# CI's Drupal CMS job, last; gated like the variant PHPUnit runs.
+_variant_jobs drupal-cms
+# With no upstream files and no cache, which variants CI runs (and their
+# versions) can't be known. Say so once.
+if [ "${DDEV_MODULE_DEVELOPER_UPSTREAM_STATUS}" = "unavailable" ]; then
+  results+=("  -  CI variants  (unknown — Drupal GitLab Templates couldn't be downloaded and nothing is cached)")
+fi
+
+# ---------------------------------------------------------------------------
+# Environment warnings: where the local PHP, Drupal core and database differ
+# from what CI's current pipeline uses (module-developer/lib/ci-versions.sh),
+# and PHPUnit runs that had no APCu for the CLI (init.sh).
+# Printed after the last check, before the summary. They never change the
+# exit code or the counts. The database only matters to PHPUnit, so it isn't
+# compared when CI doesn't run the site's phpunit job.
+# ---------------------------------------------------------------------------
+
+if [ "${ENV_WARNINGS}" = "1" ]; then
+  _env_db=1
+  if [ -n "${CURRENT_OPT_OUT}" ] || [ "$(_is_skip SKIP_PHPUNIT)" = "1" ] || [ -n "${NO_TESTS}" ]; then
+    _env_db=0
+  fi
+  # With the build used, PHP and core match CI by construction, and the
+  # site's database isn't used. Each build whose phpunit ran is compared with
+  # the database it used (its module root's .gitlab-ci.yml, as the build).
+  _env_build=0
+  [ -z "${BUILD_DIR}" ] || _env_build=1
+  _env_yml=""
+  if [ "${#PHPUNIT_BUILDS_RAN[@]}" -gt 0 ]; then
+    _env_yml="$(ddev_module_developer_find_ci_yml "$(ddev_module_developer_variants_module_root "${TARGET}")")"
+  fi
+  mapfile -t env_lines < <(ddev_module_developer_env_warnings "${_env_db}" "${_env_build}" "${_env_yml}" "${PHPUNIT_BUILDS_RAN[@]}")
+  # PHPUnit runs without APCu for the CLI, which CI's PHP has on.
+  mapfile -t -O "${#env_lines[@]}" env_lines < <(ddev_module_developer_apcu_lines "${APCU_RUNS[@]}")
+  # Opted-in variants CI runs on a PHP the web container doesn't have.
+  mapfile -t -O "${#env_lines[@]}" env_lines < <(_unrunnable_variant_lines)
+  # The browser FunctionalJavascript tests used, against CI's selenium image.
+  if [ "${#BROWSER_RUNS[@]}" -gt 0 ]; then
+    # shellcheck source=../../module-developer/lib/variants.sh
+    source "${DDEV_MODULE_DEVELOPER_DIR}/lib/variants.sh"
+    _browser_yml="$(ddev_module_developer_find_ci_yml "$(ddev_module_developer_module_root "${TARGET}")")"
+    mapfile -t -O "${#env_lines[@]}" env_lines < <(ddev_module_developer_browser_lines "${_browser_yml}" "${BROWSER_RUNS[@]}")
+  fi
+  # The site's PHP_CodeSniffer and Coder against the current build's (CI's
+  # phpcs job's), when phpcs ran on the site. The build is found from the
+  # module root's .gitlab-ci.yml (PROJECT_NAME), as `ddev variants` finds it.
+  if [ "$(_is_skip SKIP_PHPCS)" != "1" ] && [ -z "${BUILD_DIR}" ] &&
+    _phpcs_root="$(ddev_module_developer_module_root "${TARGET}")"; then
+    # shellcheck source=../../module-developer/lib/variants.sh
+    source "${DDEV_MODULE_DEVELOPER_DIR}/lib/variants.sh"
+    _phpcs_yml="$(ddev_module_developer_find_ci_yml "${_phpcs_root}")"
+    [ "${_phpcs_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${_phpcs_yml}"
+    ddev_module_developer_variants_project "${_phpcs_root}"
+    _phpcs_line="$(ddev_module_developer_phpcs_versions_line)"
+    [ -z "${_phpcs_line}" ] || env_lines+=("${_phpcs_line}")
+    [ "${_phpcs_yml}" = "${CI_YML}" ] || ddev_module_developer_ci_versions_load "${CI_YML}"
+  fi
+  if [ "${#env_lines[@]}" -gt 0 ]; then
+    printf "\n── %s ─────────────────────────────────────────────\n" "Environment vs CI"
+    printf '%s\n' "${env_lines[@]}"
+    case "${env_lines[*]}" in
+      *⚠*) printf "  Local results may differ from CI. --no-env-warnings hides this.\n" ;;
+    esac
+  fi
 fi
 
 # ---------------------------------------------------------------------------

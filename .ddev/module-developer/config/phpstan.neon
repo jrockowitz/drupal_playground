@@ -4,6 +4,9 @@
 #
 # Place a phpstan.neon or phpstan.neon.dist in your project root to override this.
 #
+# CI's copy includes the module's baseline ($_PHPSTAN_BASELINE_FILENAME); the
+# ddev phpstan command adds that include when the module has the file.
+#
 # NOTE: The GitLab CI Docker image pre-installs the mglaman/phpstan-drupal
 # extension, so the template's phpstan.neon does not include it explicitly.
 # In DDEV there is no such pre-built image, so the ddev phpstan command

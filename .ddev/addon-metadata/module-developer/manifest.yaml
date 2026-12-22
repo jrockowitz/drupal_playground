@@ -1,11 +1,12 @@
 name: module-developer
 repository: mandclu/ddev-module-developer
-version: 0.2.5
-install_date: "2026-10-10T04:36:54-04:00"
+version: 0.3.1
+install_date: "2026-12-22T15:26:00-05:00"
 project_files:
-    - web-build/Dockerfile
+    - web-build/Dockerfile.module-developer
     - commands/web/checks
     - commands/web/checks-fixes
+    - commands/web/composer-lint
     - commands/web/parallel-lint
     - commands/web/phpcs
     - commands/web/phpcbf
@@ -17,7 +18,17 @@ project_files:
     - commands/web/phpunit
     - commands/web/cspell
     - commands/web/phpcompat
+    - commands/web/core-js-install
+    - commands/web/variants
+    - docker-compose.module-developer.yaml
     - module-developer/lib/init.sh
+    - module-developer/lib/ci-versions.sh
+    - module-developer/lib/variants.sh
+    - module-developer/lib/phpunit-config.php
+    - module-developer/lib/php-server-router.php
+    - module-developer/php-apcu/module-developer-apcu.ini
+    - module-developer/scripts/remove-volume.sh
+    - module-developer/scripts/drop-build-databases.sh
     - module-developer/config/phpcs.xml
     - module-developer/config/phpstan.neon
     - module-developer/config/phpmd-ruleset.xml
@@ -26,6 +37,12 @@ project_files:
     - module-developer/config/.prettierrc.json
 global_files: []
 removal_actions:
+    - |
+      #ddev-description: Drop the variant build databases
+      bash module-developer/scripts/drop-build-databases.sh
+    - |
+      #ddev-description: Remove the module-developer volume
+      bash module-developer/scripts/remove-volume.sh
     - |
       #ddev-description: Remind user to restart after removal
       echo "ddev-module-developer removed. Run 'ddev restart' to rebuild the container."

@@ -17,6 +17,13 @@ fi
 # shellcheck source=../../module-developer/lib/init.sh
 source /mnt/ddev_config/module-developer/lib/init.sh
 
+# What drupal-rector rewrites depends on the site's PHP and Drupal core: after
+# `process` from a terminal, both against CI's (see "Environment warnings
+# after a standalone run" in init.sh).
+if [ "$#" -eq 0 ] || [ "$1" = "process" ]; then
+  ddev_module_developer_env_for "php core" "${@:2}"
+fi
+
 # If the project provides its own rector config, use it as-is.
 for config in rector.php rector.php.dist; do
   if [ -f "${DDEV_APPROOT}/${config}" ]; then
@@ -32,7 +39,7 @@ for config in rector.php rector.php.dist; do
       "${RECTOR}" "$@" --config="${PROJECT_CONFIG}"
       EXIT_CODE=$?
       [ -n "${TEMP_PROJECT_CONFIG}" ] && rm -f "${TEMP_PROJECT_CONFIG}"
-      exit ${EXIT_CODE}
+      ddev_module_developer_exit ${EXIT_CODE}
     fi
     [ -n "${TEMP_PROJECT_CONFIG}" ] && rm -f "${TEMP_PROJECT_CONFIG}"
     exec "${RECTOR}" "$@"
@@ -81,4 +88,4 @@ else
 fi
 EXIT_CODE=$?
 rm -f "${TMPCONFIG}"
-exit ${EXIT_CODE}
+ddev_module_developer_exit ${EXIT_CODE}

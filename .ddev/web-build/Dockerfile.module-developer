@@ -1,5 +1,8 @@
-ARG BASE_IMAGE
-FROM $BASE_IMAGE
+#ddev-generated
+# A Dockerfile.* snippet, which DDEV adds to the web image's build after its
+# own base (FROM, ARG uid/gid, …), so it doesn't clash with a project's own
+# .ddev/web-build/Dockerfile. Until 2026-12 the add-on installed this as
+# web-build/Dockerfile; install.yaml's pre_install_actions move that away.
 USER root
 
 # PHP code quality tools — installed globally via Composer so they
@@ -12,7 +15,6 @@ ENV COMPOSER_HOME=/usr/local/composer
 # 4.x/9.x to match Drupal 11 CI. It is re-installed alongside its own phpcs 3.x
 # in /usr/local/phpcompat for use by the phpcompat command.
 RUN composer global config allow-plugins.dealerdirect/phpcodesniffer-composer-installer true \
-    && composer global config platform.php 8.3.0 \
     && composer global remove --no-interaction phpcompatibility/php-compatibility \
     && composer global require --no-interaction \
       squizlabs/php_codesniffer:^4.0 \
@@ -20,7 +22,7 @@ RUN composer global config allow-plugins.dealerdirect/phpcodesniffer-composer-in
       phpstan/phpstan \
       mglaman/phpstan-drupal \
       phpmd/phpmd \
-      palantirnet/drupal-rector \
+      palantirnet/drupal-rector:^1.0@beta \
       php-parallel-lint/php-parallel-lint \
     && ln -sf /usr/local/composer/vendor/bin/phpcs          /usr/local/bin/phpcs \
     && ln -sf /usr/local/composer/vendor/bin/phpcbf         /usr/local/bin/phpcbf \
@@ -58,6 +60,7 @@ RUN npm install -g \
       stylelint \
       stylelint-config-standard \
       stylelint-prettier \
+      stylelint-order \
       eslint@^8.57.0 \
       eslint-config-prettier \
       eslint-plugin-prettier \
@@ -66,3 +69,12 @@ RUN npm install -g \
       @babel/eslint-parser \
       @babel/core \
       cspell@^8.6.0
+
+# Mount point for the project-scoped module-developer volume
+# (docker-compose.module-developer.yaml). A new named volume takes the owner and
+# mode of the image directory it is mounted on, and is otherwise root:root 0755,
+# which the web user (not root) can't write to. $uid/$gid are the build args
+# DDEV declares for the web user.
+RUN mkdir -p /var/lib/module-developer \
+    && if [ -n "${uid:-}" ]; then chown "${uid}:${gid:-${uid}}" /var/lib/module-developer && chmod 0775 /var/lib/module-developer; \
+       else chmod 1777 /var/lib/module-developer; fi

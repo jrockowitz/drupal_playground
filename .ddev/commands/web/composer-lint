@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+#ddev-generated
+
+## Description: Validate composer.json and check PHP syntax, as CI's composer-lint job does
+## Usage: composer-lint [parallel-lint flags] [path]
+## Example: "ddev composer-lint" or "ddev composer-lint web/modules/custom/mymodule"
+## ExecRaw: true
+## HostWorkingDir: true
+
+# CI's composer-lint job (includes/include.drupalci.main.yml @ 293f46e0), in
+# its order:
+#   1. `composer validate` on the composer.json CI generates for its build
+#      ($CI_PROJECT_DIR), against a build only: the site has no such file;
+#   2. `composer validate` on the module's own composer.json, with its
+#      composer.lock moved aside (here: --no-check-lock, which leaves the
+#      module's files alone), when the module has one;
+#   3. parallel-lint (the parallel-lint command, which reads
+#      _PARALLEL_LINT_EXTRA and runs against the build the same way).
+# CI stops at the first failing step; here every step runs, so one run shows
+# every problem, and the exit code is 1 when any failed. Arguments go to
+# parallel-lint.
+
+COMPOSER_BIN="$(command -v composer 2>/dev/null)"
+
+# shellcheck source=../../module-developer/lib/init.sh
+source /mnt/ddev_config/module-developer/lib/init.sh
+
+COMMANDS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ "$#" -eq 0 ]; then
+  set -- .
+fi
+
+# MODULE_DEVELOPER_DRUPAL_ROOT / MODULE_DEVELOPER_PHP (see init.sh). Against a
+# build, Composer runs on the build's PHP with CI's COMPOSER_* variables, and
+# the module is the one the build was made from.
+ddev_module_developer_drupal_root || exit 1
+# PHP against CI's after a run from a terminal (see "Environment warnings
+# after a standalone run" in init.sh).
+ddev_module_developer_env_for "php" "$@"
+
+if [ -z "${COMPOSER_BIN}" ]; then
+  echo "composer isn't on PATH in the web container." >&2
+  exit 1
+fi
+RUN=("${COMPOSER_BIN}")
+[ -z "${DDEV_MODULE_DEVELOPER_PHP_CMD}" ] || RUN=("${DDEV_MODULE_DEVELOPER_PHP_CMD}" "${COMPOSER_BIN}")
+ENV=()
+if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
+  mapfile -t ENV < <(_mdv_composer_env "${DDEV_MODULE_DEVELOPER_BUILD_VARIANT}" "${DDEV_MODULE_DEVELOPER_BUILD}/.module-developer/composer-home")
+fi
+
+# The module: the build's source, else the module root of the first existing
+# path argument.
+MODULE_ROOT=""
+START="."
+if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
+  MODULE_ROOT="${DDEV_MODULE_DEVELOPER_BUILD_SOURCE}"
+else
+  for _arg in "$@"; do
+    case "${_arg}" in -*) continue ;; esac
+    if [ -e "${_arg}" ]; then
+      START="${_arg}"
+      break
+    fi
+  done
+  unset _arg
+  MODULE_ROOT="$(ddev_module_developer_module_root "${START}")" || MODULE_ROOT=""
+fi
+
+FAILED=()
+
+# _validate <dir> <what> [composer validate args…]
+_validate() {
+  local dir="$1" what="$2" rc=0
+  shift 2
+  printf '── composer validate: %s ──\n' "${what}"
+  (cd "${dir}" && env "${ENV[@]}" "${RUN[@]}" validate "$@") || rc=$?
+  [ "${rc}" -eq 0 ] || FAILED+=("composer validate (${what}, exit ${rc})")
+  echo ""
+}
+
+# 1. The generated composer.json.
+if [ -n "${DDEV_MODULE_DEVELOPER_BUILD}" ]; then
+  _validate "${DDEV_MODULE_DEVELOPER_BUILD}" "the composer.json CI generates for the ${DDEV_MODULE_DEVELOPER_BUILD_VARIANT} build"
+else
+  echo "Note: CI also validates the composer.json it generates for its build. That runs only against a build: 'ddev checks --fresh-current' or 'ddev variants run current composer-lint'."
+  echo ""
+fi
+
+# 2. The module's own composer.json.
+if [ -z "${MODULE_ROOT}" ]; then
+  echo "No module found at ${START}, so no module composer.json is validated."
+  echo ""
+elif [ -f "${MODULE_ROOT}/composer.json" ]; then
+  _validate "${MODULE_ROOT}" "the module's composer.json (${MODULE_ROOT#"${DDEV_APPROOT}"/})" --no-check-lock
+else
+  echo "The module (${MODULE_ROOT#"${DDEV_APPROOT}"/}) has no composer.json; CI validates only the one it generates."
+  echo ""
+fi
+
+# 3. PHP syntax. The environment carries the build, if any.
+printf '── PHP lint ──\n'
+rc=0
+# Its environment lines come once, at the end.
+DDEV_MODULE_DEVELOPER_ENV_QUIET=1 bash "${COMMANDS_DIR}/parallel-lint" "$@" || rc=$?
+[ "${rc}" -eq 0 ] || FAILED+=("parallel-lint (exit ${rc})")
+
+if [ "${#FAILED[@]}" -gt 0 ]; then
+  echo ""
+  printf 'composer-lint failed: %s\n' "$(printf '%s; ' "${FAILED[@]}" | sed 's/; $//')"
+  ddev_module_developer_exit 1
+fi
+ddev_module_developer_exit 0
