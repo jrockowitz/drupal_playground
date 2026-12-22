@@ -66,6 +66,15 @@ ddev recipe-apply ../recipes/<recipe>
 - For new issues, switch to the appropriate development branch (e.g., 6.3.x).
 - For existing issues with a fork/branch, switch to that branch and rebase it.
 - When pushing code to git.drupalcode.org you do not need to wait for the pipeline to complete.
+- When changing dependency injection or autowiring in Webform or its submodules, run
+  `WebformDependencyInjectionAutowiringTest` if the current branch includes it. This covers
+  service definitions, aliases, hook classes, controllers, forms, entity handlers and plugin
+  factories. Run the test from the DDEV project root so PHPUnit loads the Drupal bootstrap.
+
+  ```bash
+  ddev phpunit \
+    web/modules/sandbox/webform/tests/src/Kernel/WebformDependencyInjectionAutowiringTest.php
+  ```
 
 # Architecture
 
